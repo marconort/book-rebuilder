@@ -88,16 +88,39 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+_ETA_WINDOW: list[tuple[int, float]] = []
+
+
 def _progress_bar(phase: str, current: int, total: int, message: str, t0: float, bar_width: int = 32) -> None:
+    """Barra de progreso con ETA suavizado por media móvil de las últimas páginas.
+
+    La ETA acumulada (elapsed/current) es muy pesimista al inicio por el
+    calentamiento (fuentes, primer modelo OCR), así que se estima la velocidad
+    con una ventana de las últimas ~10 páginas.
+    """
+    global _ETA_WINDOW
     pct = current / total if total else 0
     filled = int(bar_width * pct)
     bar = "█" * filled + "░" * (bar_width - filled)
-    elapsed = time.monotonic() - t0
-    eta = (elapsed / current * (total - current)) if current else 0
-    sys.stderr.write(f"\r[{bar}] {pct:6.1%} {phase:<14} {message:<40} {elapsed:5.1f}s ETA {eta:5.1f}s ")
+    now = time.monotonic()
+    elapsed = now - t0
+    _ETA_WINDOW.append((current, elapsed))
+    if len(_ETA_WINDOW) > 12:
+        _ETA_WINDOW.pop(0)
+    eta = 0.0
+    if len(_ETA_WINDOW) >= 2 and current < total:
+        c0, e0 = _ETA_WINDOW[0]
+        c1, e1 = _ETA_WINDOW[-1]
+        if c1 > c0 and e1 > e0:
+            rate = (c1 - c0) / (e1 - e0)
+            eta = (total - current) / rate if rate > 0 else 0.0
+    elif current and current < total:
+        eta = elapsed / current * (total - current)
+    sys.stderr.write(f"\r[{bar}] {pct:6.1%} {phase:<14} {message:<40} {elapsed:5.1f}s ETA {eta:5.0f}s ")
     sys.stderr.flush()
     if current >= total:
         sys.stderr.write("\n")
+        _ETA_WINDOW.clear()
 
 
 def _make_preview(src_path: Path, dst_path: Path, out_dir: Path, n_pages: int) -> int:
