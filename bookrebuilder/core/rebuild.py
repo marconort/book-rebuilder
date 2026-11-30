@@ -1,0 +1,305 @@
+"""Módulos 3 y 6 — reconstrucción tipográfica y generación de la página de salida.
+
+Estrategia de colocación geométrica (núcleo de BookRebuilder):
+- cada línea OCR se dibuja como texto vectorial real en su posición original:
+  x = borde izquierdo de la línea, y = baseline estimada;
+- el tamaño de fuente se estima de la altura de la línea y se corrige para que
+  el ancho dibujado coincida con el ancho original de la línea (clamp ±30 %);
+- con ``placement="word"`` cada palabra se coloca en su x original;
+- los bloques con geometría rota se repliegan dentro de su rectángulo original
+  (búsqueda binaria del mayor tamaño que cabe), nunca como texto corrido;
+- las figuras se re-embuten como recortes optimizados en su rectángulo original;
+- si la confianza es insuficiente, la página se conserva como imagen.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pymupdf
+
+from .config import JobConfig
+from .figures import classify_figure
+from .fonts import FontSet, base14_name
+from .image_clean import clean_figure_crop
+from .model import Block, FigureRegion, Line, OcrPage, PageLayout, PageResult
+from .renderer import PageImage
+
+_WIDTH_FIT_LO = 0.75
+_WIDTH_FIT_HI = 1.30
+_MIN_FS = 3.0
+_MAX_FS = 200.0
+
+
+def _clamp(v: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, v))
+
+
+class FontCache:
+    """Cachea objetos ``pymupdf.Font`` por archivo y asigna alias para embeber."""
+
+    def __init__(self, fontset: FontSet, headings: FontSet | None = None):
+        self.fontset = fontset
+        self.headings = headings
+        self._fonts: dict[str, pymupdf.Font] = {}
+        self._aliases: dict[str, str] = {}
+        self._counter = 0
+
+    def _font(self, path: str | None, bold: bool, italic: bool) -> pymupdf.Font:
+        if path is None:
+            return pymupdf.Font(fontname=base14_name(bold, italic))
+        if path not in self._fonts:
+            self._fonts[path] = pymupdf.Font(fontfile=path)
+        return self._fonts[path]
+
+    def entry(self, file: Path | str | None, bold: bool, italic: bool):
+        """Devuelve (font, alias, fontfile) listos para insert_text."""
+        file_str = str(file) if file is not None else None
+        font = self._font(file_str, bold, italic)
+        if file_str is None:
+            return font, base14_name(bold, italic), None
+        if file_str not in self._aliases:
+            self._counter += 1
+            self._aliases[file_str] = f"BRF{self._counter}"
+        return font, self._aliases[file_str], file_str
+
+    def set_for(self, line: Line, headings: FontSet | None) -> FontSet:
+        if line.kind == "title" and headings is not None and headings.regular is not None:
+            return headings
+        return self.fontset
+
+
+def _line_font_size(font: pymupdf.Font, text: str, target_w_pt: float, fs0: float) -> float:
+    """Ajusta el tamaño para que el ancho de la línea coincida con el original."""
+    fs = fs0
+    if target_w_pt > 0 and text:
+        w = font.text_length(text, fontsize=fs)
+        if w > 0:
+            fs = fs0 * _clamp(target_w_pt / w, _WIDTH_FIT_LO, _WIDTH_FIT_HI)
+    return _clamp(fs, _MIN_FS, _MAX_FS)
+
+
+def _place_line(
+    page: pymupdf.Page,
+    img: PageImage,
+    line: Line,
+    cache: FontCache,
+    placement: str,
+) -> None:
+    """Dibuja una línea como texto vectorial en su posición original."""
+    text = line.text
+    if not text.strip():
+        return
+    fontset = cache.set_for(line, cache.headings)
+    file = fontset.file_for(bold=line.bold)
+    font, alias, fontfile = cache.entry(file, line.bold, False)
+    x_pt = img.x_pt(line.bbox[0])
+    base_pt = img.y_pt(line.baseline_px)
+    fs = line.font_px * img.sy
+    target_w = (line.bbox[2] - line.bbox[0]) * img.sx
+    if placement == "word":
+        for w in line.words:
+            fs_w = _line_font_size(font, w.text, (w.x1 - w.x0) * img.sx, fs)
+            page.insert_text(
+                (img.x_pt(w.x0), base_pt),
+                w.text,
+                fontname=alias,
+                fontfile=fontfile,
+                fontsize=fs_w,
+                color=(0, 0, 0),
+            )
+    else:
+        fs = _line_font_size(font, text, target_w, fs)
+        page.insert_text(
+            (x_pt, base_pt),
+            text,
+            fontname=alias,
+            fontfile=fontfile,
+            fontsize=fs,
+            color=(0, 0, 0),
+        )
+
+
+def _wrap_height(font: pymupdf.Font, text: str, width_pt: float, fs: float, lineheight: float) -> float:
+    """Altura simulada del texto envuelto a ``width_pt`` con la fuente dada."""
+    space_w = font.text_length(" ", fontsize=fs)
+    lines = 1
+    cur = 0.0
+    for word in text.split():
+        ww = font.text_length(word, fontsize=fs)
+        if ww > width_pt:
+            return float("inf")
+        add = ww if cur == 0 else cur + space_w + ww
+        if add > width_pt and cur > 0:
+            lines += 1
+            cur = ww
+        else:
+            cur = add
+    return lines * fs * lineheight
+
+
+def _fit_block_font(font: pymupdf.Font, text: str, width_pt: float, height_pt: float, lineheight: float) -> float:
+    """Búsqueda binaria del mayor tamaño de fuente cuyo texto cabe en el rectángulo."""
+    lo, hi = 3.0, 72.0
+    for _ in range(16):
+        mid = (lo + hi) / 2
+        if _wrap_height(font, text, width_pt, mid, lineheight) <= height_pt:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def _place_block_reflow(
+    page: pymupdf.Page,
+    img: PageImage,
+    block: Block,
+    cache: FontCache,
+) -> None:
+    """Repliegue de secours: el texto del bloque se envuelve dentro de su rectángulo."""
+    text = " ".join(ln.text for ln in block.lines)
+    if not text.strip():
+        return
+    fontset = cache.fontset
+    file = fontset.file_for(bold=block.bold)
+    font, alias, fontfile = cache.entry(file, block.bold, False)
+    rect = img.rect_pt(block.bbox)
+    rect = pymupdf.Rect(rect.x0 - 1, rect.y0 - 0.5, rect.x1 + 1, rect.y1)
+    tops = sorted(ln.bbox[1] for ln in block.lines)
+    heights = [ln.bbox[3] - ln.bbox[1] for ln in block.lines]
+    med_h = max(1.0, float(np.median(heights))) if heights else 10.0
+    gaps = [tops[i + 1] - tops[i] for i in range(len(tops) - 1) if tops[i + 1] - tops[i] > 0]
+    leading = float(np.median(gaps)) if gaps else med_h * 1.45
+    lineheight = _clamp(leading / med_h, 1.1, 1.7)
+    fs = _fit_block_font(font, text, rect.width, rect.height, lineheight)
+    page.insert_textbox(
+        rect,
+        text,
+        fontname=alias,
+        fontfile=fontfile,
+        fontsize=fs,
+        align=pymupdf.TEXT_ALIGN_JUSTIFY if len(block.lines) > 1 else pymupdf.TEXT_ALIGN_LEFT,
+        lineheight=lineheight,
+        color=(0, 0, 0),
+    )
+
+
+def _line_has_broken_geometry(line: Line) -> bool:
+    if len(line.words) < 2:
+        return False
+    h = max(1.0, line.bbox[3] - line.bbox[1])
+    return any(w.x0 - line.words[i - 1].x1 > 4 * h for i, w in enumerate(line.words) if i > 0)
+
+
+def _block_mostly_inside_figure(block: Block, fig_rects) -> bool:
+    x0, y0, x1, y1 = block.bbox
+    area = max(1.0, (x1 - x0) * (y1 - y0))
+    for fx0, fy0, fx1, fy1 in fig_rects:
+        ix = max(0.0, min(x1, fx1) - max(x0, fx0))
+        iy = max(0.0, min(y1, fy1) - max(y0, fy0))
+        if (ix * iy) / area > 0.6:
+            return True
+    return False
+
+
+def _embed_figures(
+    page: pymupdf.Page,
+    img: PageImage,
+    figures: list[FigureRegion],
+    image_quality: int,
+) -> int:
+    """Re-embute cada figura como recorte optimizado en su posición original."""
+    color = img.color()
+    h, w = color.shape[:2]
+    kept = 0
+    for fig in figures:
+        x0, y0, x1, y1 = (int(v) for v in fig.bbox)
+        x0, y0 = max(0, x0 - 2), max(0, y0 - 2)
+        x1, y1 = min(w, x1 + 2), min(h, y1 + 2)
+        crop = color[y0:y1, x0:x1]
+        if crop.size == 0:
+            continue
+        kind = classify_figure(color, fig.bbox)
+        fig.kind = kind
+        if kind == "photo":
+            ok, buf = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, int(image_quality)])
+            if not ok:
+                continue
+            stream = buf.tobytes()
+        else:
+            cleaned = clean_figure_crop(crop)
+            binary = cv2.threshold(cleaned, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)[1]
+            ok, buf = cv2.imencode(".png", binary, [cv2.IMWRITE_PNG_COMPRESSION, 9, cv2.IMWRITE_PNG_BILEVEL, 1])
+            if not ok:
+                ok, buf = cv2.imencode(".png", cleaned, [cv2.IMWRITE_PNG_COMPRESSION, 9])
+            if not ok:
+                continue
+            stream = buf.tobytes()
+        rect = img.rect_pt(fig.bbox)
+        page.insert_image(rect, stream=stream)
+        kept += 1
+    return kept
+
+
+def insert_fallback_image(page: pymupdf.Page, img: PageImage, image_quality: int) -> None:
+    """Conserva la página completa como imagen (página problemática)."""
+    if img.raw_bytes is not None:
+        page.insert_image(page.rect, stream=img.raw_bytes)
+        return
+    color = img.color()
+    ok, buf = cv2.imencode(".jpg", color, [cv2.IMWRITE_JPEG_QUALITY, int(image_quality)])
+    if ok:
+        page.insert_image(page.rect, stream=buf.tobytes())
+    else:
+        ok_png, buf_png = cv2.imencode(".png", color)
+        if ok_png:
+            page.insert_image(page.rect, stream=buf_png.tobytes())
+
+
+def new_output_page(out_doc: pymupdf.Document, src_page: pymupdf.Page) -> pymupdf.Page:
+    """Crea una página de salida con exactamente las dimensiones y rotación originales."""
+    page = out_doc.new_page(width=src_page.mediabox.width, height=src_page.mediabox.height)
+    if src_page.rotation:
+        page.set_rotation(src_page.rotation)
+    return page
+
+
+def rebuild_page(
+    out_doc: pymupdf.Document,
+    src_page: pymupdf.Page,
+    img: PageImage,
+    layout: PageLayout,
+    figures: list[FigureRegion],
+    cache: FontCache,
+    cfg: JobConfig,
+    ocr: OcrPage,
+) -> PageResult:
+    """Reconstruye una página: texto vectorial en posiciones originales + figuras."""
+    page = new_output_page(out_doc, src_page)
+    fig_rects = [f.bbox for f in figures]
+    n_figures = _embed_figures(page, img, figures, cfg.image_quality) if cfg.keep_figures else 0
+
+    n_lines = 0
+    for block in layout.blocks:
+        if _block_mostly_inside_figure(block, fig_rects):
+            continue
+        reflow = cfg.placement == "block" or any(_line_has_broken_geometry(ln) for ln in block.lines)
+        if reflow:
+            _place_block_reflow(page, img, block, cache)
+            n_lines += len(block.lines)
+        else:
+            for line in block.lines:
+                _place_line(page, img, line, cache, cfg.placement)
+                n_lines += 1
+
+    return PageResult(
+        index=src_page.number,
+        action="rebuilt",
+        words=len(ocr.words),
+        mean_conf=ocr.mean_conf,
+        low_conf_ratio=sum(1 for w in ocr.words if w.conf < cfg.min_word_conf) / max(1, len(ocr.words)),
+        figures=n_figures,
+        lines=n_lines,
+    )
