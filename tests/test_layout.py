@@ -71,12 +71,12 @@ def test_italic_slant_detection():
     h, w = 800, 600
     binary = np.zeros((h, w), np.uint8)
     for y in range(100, 170):
-        x = 100 + int((y - 100) * 0.3)
+        x = 200 - int((y - 100) * 0.3)
         binary[y, x : x + 6] = 255
     for y in range(300, 370):
         binary[y, 100:106] = 255
     words = [
-        _word("cursiva", 90, 95, 200, 175),
+        _word("cursiva", 120, 95, 210, 175),
         _word("normal", 90, 295, 200, 375),
     ]
     ocr = OcrPage(words=words, img_w=w, img_h=h)
@@ -98,3 +98,28 @@ def test_ensure_min_dpi_upscales():
     assert abs(big.sx - 1.0 * 87 / 300) < 1e-9
     same = ensure_min_dpi(PageImage(img=np.zeros((10, 10, 3), np.uint8), sx=1, sy=1, dpi=300), 300.0)
     assert same.dpi == 300.0 and same.w == 10
+
+
+def test_italic_no_false_positives_on_noisy_short_line():
+    import numpy as np
+
+    h, w = 800, 600
+    binary = np.zeros((h, w), np.uint8)
+    for y in range(100, 170):
+        x = 200 - int((y - 100) * 0.3)
+        binary[y, x : x + 6] = 255
+    for y in range(300, 370):
+        binary[y, 100:106] = 255
+    for y in (500, 503, 506):
+        binary[y, 200:230] = 255
+    words = [
+        _word("cursiva", 120, 95, 210, 175),
+        _word("normal", 90, 295, 200, 375),
+        _word("corta", 195, 495, 235, 510),
+    ]
+    ocr = OcrPage(words=words, img_w=w, img_h=h)
+    layout = build_layout(ocr, binary=binary, min_conf=40.0)
+    flags = {ln.text: ln.italic for b in layout.blocks for ln in b.lines}
+    assert flags["cursiva"] is True
+    assert flags["normal"] is False
+    assert flags["corta"] is False

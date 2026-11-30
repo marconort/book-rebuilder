@@ -32,7 +32,9 @@ _WORD_HEIGHT_FACTOR = 0.75
 _LINE_HEIGHT_FACTOR = 0.72
 _BOLD_FACTOR = 1.25
 _TITLE_RATIO = 1.35
-_ITALIC_SLOPE = 0.12
+_ITALIC_SLOPE_MIN = 0.10
+_ITALIC_SLOPE_REL = 0.06
+_ITALIC_MIN_WORD_H = 5
 _FOOTNOTE_Y = 0.80
 _FOOTNOTE_SIZE_RATIO = 0.9
 
@@ -182,40 +184,67 @@ def _classify(line: Line, img_h: int, body_font_px: float) -> str:
     return "body"
 
 
-def _slant_slope(binary: np.ndarray, bbox) -> float:
-    """Pendiente del centroide de tinta por fila (sesgo de la línea).
+def _word_slant(binary: np.ndarray, bbox) -> float | None:
+    """Sesgo de una palabra: pendiente del BORDE IZQUIERDO de tinta por fila,
+    estimada con Theil-Sen (mediana de pendientes por pares), robusta ante filas
+    con poca tinta. En coordenadas de imagen (y hacia abajo), la cursiva real
+    (inclinada a la derecha, como "/") da pendiente NEGATIVA; el texto recto
+    da ~0 (con ruido positivo pequeño).
 
-    Texto upright ~0; cursiva ~0,15-0,35 (8-20 grados de inclinación).
+    Devuelve None si la palabra tiene demasiadas pocas filas con tinta.
     """
     x0, y0, x1, y1 = (int(v) for v in bbox)
-    x0, y0 = max(0, x0 - 2), max(0, y0 - 2)
-    x1 = min(binary.shape[1], x1 + 2)
-    y1 = min(binary.shape[0], y1 + 2)
+    x0, y0 = max(0, x0 - 1), max(0, y0 - 1)
+    x1 = min(binary.shape[1], x1 + 1)
+    y1 = min(binary.shape[0], y1 + 1)
     crop = binary[y0:y1, x0:x1] > 0
-    rows = []
+    pts = []
     for j in range(crop.shape[0]):
         xs = np.flatnonzero(crop[j])
-        if len(xs) >= 3:
-            rows.append((j, float(xs.mean())))
-    if len(rows) < 3:
-        return 0.0
-    ys = np.array([r[0] for r in rows], float)
-    xs = np.array([r[1] for r in rows], float)
-    denom = float(((ys - ys.mean()) ** 2).sum())
-    if denom < 1e-6:
-        return 0.0
-    return float(((ys - ys.mean()) * (xs - xs.mean())).sum() / denom)
+        if len(xs) >= 1:
+            pts.append((j, float(xs.min())))
+    if len(pts) < 3:
+        return None
+    slopes = []
+    for a in range(len(pts)):
+        ya, xa = pts[a]
+        for b in range(a + 1, len(pts)):
+            yb, xb = pts[b]
+            if yb > ya:
+                slopes.append((xb - xa) / (yb - ya))
+    if not slopes:
+        return None
+    return float(median(slopes))
 
 
 def mark_italic(lines: list[Line], binary: np.ndarray | None) -> None:
-    """Marca en cursiva las líneas con sesgo positivo claro (inclinación a la derecha)."""
+    """Marca en cursiva las líneas con sesgo negativo claro respecto a la página.
+
+    El sesgo se calcula por palabra (borde izquierdo + Theil-Sen) y se agrega por
+    mediana en la línea. El umbral es negativo y relativo a la mediana de la
+    página, de modo que la ligera inclinación global del escaneo/fuente no
+    produzca falsas cursivas.
+    """
     if binary is None:
         return
+    line_slopes: dict[int, float] = {}
     for ln in lines:
-        if ln.bold or ln.kind in ("rule",):
+        if ln.bold or ln.kind == "rule":
             continue
-        slope = _slant_slope(binary, ln.bbox)
-        if slope > _ITALIC_SLOPE:
+        word_slopes = [
+            s
+            for w in ln.words
+            if w.h >= _ITALIC_MIN_WORD_H and (s := _word_slant(binary, (w.x0, w.y0, w.x1, w.y1))) is not None
+        ]
+        if word_slopes:
+            line_slopes[id(ln)] = float(median(word_slopes))
+    if not line_slopes:
+        return
+    page_median = float(median(line_slopes.values()))
+    threshold = min(-_ITALIC_SLOPE_MIN, page_median - _ITALIC_SLOPE_REL)
+    for ln in lines:
+        slope = line_slopes.get(id(ln))
+        if slope is not None and slope < threshold:
             ln.italic = True
 
 
