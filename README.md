@@ -25,6 +25,7 @@ bookrebuilder libro.pdf -o out.pdf --font "EB Garamond"
 bookrebuilder libro.pdf -o out.pdf --mode conservative     # | balanced | aggressive
 bookrebuilder libro.pdf -o out.pdf --quality high          # | low | medium | lossless
 bookrebuilder libro.pdf -o out.pdf --pages 1-50
+bookrebuilder libro.pdf -o out.pdf --ocr-dpi 220 -j 8     # más rápido (OCR a menor resolución)
 bookrebuilder libro.pdf -o out.pdf --preview               # PNG original | reconstruido
 bookrebuilder carpeta/ -o salidas/ --batch                  # ejecución por lotes
 bookrebuilder libro.pdf -o out.pdf --config trabajo.toml   # configuración opcional

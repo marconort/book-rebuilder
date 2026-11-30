@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -92,6 +93,7 @@ class JobConfig:
     quality: str = "medium"
     pages: set[int] | None = None
     dpi: int = 300
+    ocr_dpi: int = 300
     placement: str = "line"
     keep_figures: bool = True
     min_word_conf: float | None = None
@@ -100,7 +102,7 @@ class JobConfig:
     figure_min_area_frac: float | None = None
     image_quality: int | None = None
     keep_dubious_figures: bool | None = None
-    workers: int = 4
+    workers: int = 0
     preview: bool = False
     preview_pages: int = 5
     extra_font_dirs: tuple[Path, ...] = ()
@@ -130,6 +132,10 @@ class JobConfig:
             cfg.keep_dubious_figures = preset["keep_dubious_figures"]
         if cfg.output_path is None:
             cfg.output_path = self.input_path.with_name(f"{self.input_path.stem}-reconstruido.pdf")
+        if cfg.workers <= 0:
+            cfg.workers = min(16, os.cpu_count() or 4)
+        if cfg.ocr_dpi <= 0:
+            cfg.ocr_dpi = 300
         return cfg
 
     @classmethod

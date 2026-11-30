@@ -59,6 +59,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pages", "-n", default=None, help="Páginas a procesar, estilo impresora: 1,3-5,10-20")
     p.add_argument("--dpi", type=int, default=300, help="DPI de renderizado si no hay imagen embebida (defecto: 300)")
     p.add_argument(
+        "--ocr-dpi",
+        type=int,
+        default=300,
+        help="DPI al que se reescala la imagen para el OCR (defecto: 300; bajar a 200-250 acelera a costa de precisión)",
+    )
+    p.add_argument(
         "--placement", default="line", choices=["line", "word", "block"], help="Colocación del texto (defecto: line)"
     )
     p.add_argument("--min-confidence", type=float, default=None, help="Confianza mínima por palabra OCR")
@@ -66,7 +72,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-figures", action="store_true", help="No conservar ilustraciones detectadas")
     p.add_argument("--preview", action="store_true", help="Genera vista previa comparativa (PNG lado a lado)")
     p.add_argument("--preview-pages", type=int, default=5, help="Cuántas páginas incluir en la vista previa")
-    p.add_argument("--workers", "-j", type=int, default=4, help="Hilos de OCR en paralelo (defecto: 4)")
+    p.add_argument(
+        "--workers",
+        "-j",
+        type=int,
+        default=0,
+        help="Hilos de OCR en paralelo (defecto: 0 = número de núcleos, máx. 16)",
+    )
     p.add_argument("--config", type=Path, default=None, help="Archivo de configuración TOML opcional")
     p.add_argument("--batch", action="store_true", help="Tratar la entrada como carpeta de PDFs")
     p.add_argument("--overwrite", action="store_true", help="Sobrescribir la salida si existe")
@@ -128,12 +140,13 @@ def _job_from_args(args: argparse.Namespace, input_path: Path, output_path: Path
             quality=args.quality if args.quality != "medium" else None,
             pages=parse_page_range(args.pages) if args.pages else None,
             dpi=args.dpi if args.dpi != 300 else None,
+            ocr_dpi=args.ocr_dpi if args.ocr_dpi != 300 else None,
             placement=args.placement if args.placement != "line" else None,
             min_word_conf=args.min_confidence,
             page_min_conf=args.page_min_confidence,
             keep_figures=False if args.no_figures else None,
             preview=args.preview or None,
-            workers=args.workers if args.workers != 4 else None,
+            workers=args.workers if args.workers != 0 else None,
             overwrite=args.overwrite or None,
         )
         return cfg
@@ -149,6 +162,7 @@ def _job_from_args(args: argparse.Namespace, input_path: Path, output_path: Path
         quality=args.quality,
         pages=pages,
         dpi=args.dpi,
+        ocr_dpi=args.ocr_dpi,
         placement=args.placement,
         keep_figures=not args.no_figures,
         min_word_conf=args.min_confidence,

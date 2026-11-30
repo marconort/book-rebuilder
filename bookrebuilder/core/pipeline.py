@@ -15,6 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import cv2
 import pymupdf
 
 from .config import JobConfig
@@ -22,12 +23,12 @@ from .figures import detect_figures
 from .fonts import resolve_font_set
 from .image_clean import clean_image
 from .layout import build_layout
-from .model import PageResult, Report
+from .model import FigureRegion, OcrPage, PageResult, RawWord, Report
 from .ocr import get_engine
 from .pdf_analyzer import analyze_document
 from .quality import evaluate_page
 from .rebuild import FontCache, insert_fallback_image, new_output_page, rebuild_page
-from .renderer import ensure_min_dpi, render_page
+from .renderer import PageImage, render_page
 
 
 def _progress(progress_cb, phase: str, current: int, total: int, message: str) -> None:
@@ -69,11 +70,33 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
             pending: dict[int, tuple] = {}
 
             def submit(index: int) -> None:
+                """Renderiza y limpia a resolución nativa (barato) y lanza el OCR
+                en paralelo sobre la imagen reescalada a ``cfg.ocr_dpi``."""
                 info = infos[index]
-                img = ensure_min_dpi(render_page(src, index, dpi=cfg.dpi), min_dpi=300.0)
+                img = render_page(src, index, dpi=cfg.dpi)
                 cleaned = clean_image(img.img)
-                future = pool.submit(engine.run, cleaned.gray, cfg.language)
-                pending[index] = (info, img, cleaned, future)
+                scale = max(1.0, cfg.ocr_dpi / img.dpi) if img.dpi > 0 else 1.0
+                if scale > 1.0:
+                    h, w = cleaned.gray.shape
+                    size = (int(w * scale), int(h * scale))
+                    gray_ocr = cv2.resize(cleaned.gray, size, interpolation=cv2.INTER_CUBIC)
+                    color_ocr = cv2.resize(cleaned.color, size, interpolation=cv2.INTER_CUBIC)
+                else:
+                    gray_ocr = cleaned.gray
+                    color_ocr = cleaned.color
+                work = PageImage(
+                    img=color_ocr,
+                    sx=img.sx / scale,
+                    sy=img.sy / scale,
+                    ox=img.ox,
+                    oy=img.oy,
+                    dpi=img.dpi * scale,
+                    source=f"{img.source}+ocr{int(img.dpi * scale)}",
+                    raw_bytes=img.raw_bytes,
+                )
+                work.pack()
+                future = pool.submit(engine.run, gray_ocr, cfg.language)
+                pending[index] = (info, work, cleaned.binary, scale, future)
 
             for index in range(total):
                 page_no = index + 1
@@ -106,7 +129,7 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                         submit(j)
 
                 _progress(progress_cb, "ocr", page_no, total, f"OCR página {page_no}/{total}")
-                w_info, img, cleaned, future = pending.pop(index)
+                w_info, img, binary_native, scale, future = pending.pop(index)
                 try:
                     ocr = future.result()
                 except Exception as exc:
@@ -115,22 +138,52 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                     results.append(
                         PageResult(index=index, action="image_fallback", notes=[f"REVISAR: error de OCR: {exc}"])
                     )
-                    img.pack()
                     continue
 
-                layout = build_layout(ocr, cleaned.binary, min_conf=cfg.min_word_conf)
-                figures = (
-                    detect_figures(
-                        cleaned.binary,
-                        ocr,
+                if scale > 1.0:
+                    binary_ocr = cv2.resize(binary_native, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
+                else:
+                    binary_ocr = binary_native
+                layout = build_layout(ocr, binary_ocr, min_conf=cfg.min_word_conf)
+                if cfg.keep_figures:
+                    if scale > 1.0:
+                        ocr_native = OcrPage(
+                            words=[
+                                RawWord(
+                                    text=w.text,
+                                    x0=int(w.x0 / scale),
+                                    y0=int(w.y0 / scale),
+                                    x1=int(w.x1 / scale),
+                                    y1=int(w.y1 / scale),
+                                    conf=w.conf,
+                                    block_hint=w.block_hint,
+                                    line_hint=w.line_hint,
+                                )
+                                for w in ocr.words
+                            ],
+                            img_w=binary_native.shape[1],
+                            img_h=binary_native.shape[0],
+                            engine=ocr.engine,
+                        )
+                    else:
+                        ocr_native = ocr
+                    figs_native = detect_figures(
+                        binary_native,
+                        ocr_native,
                         min_area_frac=cfg.figure_min_area_frac,
                         keep_dubious=cfg.keep_dubious_figures,
                     )
-                    if cfg.keep_figures
-                    else []
-                )
+                    figures = [
+                        FigureRegion(
+                            bbox=(f.bbox[0] * scale, f.bbox[1] * scale, f.bbox[2] * scale, f.bbox[3] * scale),
+                            kind=f.kind,
+                            dubious=f.dubious,
+                        )
+                        for f in figs_native
+                    ]
+                else:
+                    figures = []
                 action, notes = evaluate_page(ocr, w_info, cfg)
-                img.pack()
 
                 _progress(progress_cb, "reconstrucción", page_no, total, f"Reconstruyendo página {page_no}/{total}")
                 if action == "text":
