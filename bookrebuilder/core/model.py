@@ -61,6 +61,7 @@ class Line:
     font_px: float = 0.0
     baseline_px: float = 0.0
     bold: bool = False
+    italic: bool = False
     kind: str = "body"
 
     @property

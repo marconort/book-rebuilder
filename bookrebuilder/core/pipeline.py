@@ -27,7 +27,7 @@ from .ocr import get_engine
 from .pdf_analyzer import analyze_document
 from .quality import evaluate_page
 from .rebuild import FontCache, insert_fallback_image, new_output_page, rebuild_page
-from .renderer import render_page
+from .renderer import ensure_min_dpi, render_page
 
 
 def _progress(progress_cb, phase: str, current: int, total: int, message: str) -> None:
@@ -70,7 +70,7 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
 
             def submit(index: int) -> None:
                 info = infos[index]
-                img = render_page(src, index, dpi=cfg.dpi)
+                img = ensure_min_dpi(render_page(src, index, dpi=cfg.dpi), min_dpi=300.0)
                 cleaned = clean_image(img.img)
                 future = pool.submit(engine.run, cleaned.gray, cfg.language)
                 pending[index] = (info, img, cleaned, future)

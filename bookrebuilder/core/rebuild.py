@@ -93,8 +93,8 @@ def _place_line(
     if not text.strip():
         return
     fontset = cache.set_for(line, cache.headings)
-    file = fontset.file_for(bold=line.bold)
-    font, alias, fontfile = cache.entry(file, line.bold, False)
+    file = fontset.file_for(bold=line.bold, italic=line.italic)
+    font, alias, fontfile = cache.entry(file, line.bold, line.italic)
     x_pt = img.x_pt(line.bbox[0])
     base_pt = img.y_pt(line.baseline_px)
     fs = line.font_px * img.sy
@@ -209,8 +209,14 @@ def _embed_figures(
     img: PageImage,
     figures: list[FigureRegion],
     image_quality: int,
+    conservative: bool = False,
 ) -> int:
-    """Re-embute cada figura como recorte optimizado en su posición original."""
+    """Re-embute cada figura como recorte optimizado en su posición original.
+
+    Reglas de seguridad: nunca se emite una imagen mayoritariamente negra
+    (eso sería una mancha); en modo conservador las regiones sólidas/dudosas
+    se conservan como el recorte original en JPEG, sin procesar.
+    """
     color = img.color()
     h, w = color.shape[:2]
     kept = 0
@@ -227,18 +233,21 @@ def _embed_figures(
             ok, buf = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, int(image_quality)])
             if not ok:
                 continue
-            stream = buf.tobytes()
         else:
             cleaned = clean_figure_crop(crop)
-            binary = cv2.threshold(cleaned, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)[1]
-            ok, buf = cv2.imencode(".png", binary, [cv2.IMWRITE_PNG_COMPRESSION, 9, cv2.IMWRITE_PNG_BILEVEL, 1])
-            if not ok:
+            dark_frac = float((cleaned < 60).mean()) if cleaned.size else 1.0
+            if dark_frac > 0.5:
+                if not conservative:
+                    continue
+                ok, buf = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, int(image_quality)])
+                if not ok:
+                    continue
+            else:
                 ok, buf = cv2.imencode(".png", cleaned, [cv2.IMWRITE_PNG_COMPRESSION, 9])
-            if not ok:
-                continue
-            stream = buf.tobytes()
+                if not ok:
+                    continue
         rect = img.rect_pt(fig.bbox)
-        page.insert_image(rect, stream=stream)
+        page.insert_image(rect, stream=buf.tobytes())
         kept += 1
     return kept
 
@@ -279,7 +288,11 @@ def rebuild_page(
     """Reconstruye una página: texto vectorial en posiciones originales + figuras."""
     page = new_output_page(out_doc, src_page)
     fig_rects = [f.bbox for f in figures]
-    n_figures = _embed_figures(page, img, figures, cfg.image_quality) if cfg.keep_figures else 0
+    n_figures = (
+        _embed_figures(page, img, figures, cfg.image_quality, conservative=(cfg.mode == "conservative"))
+        if cfg.keep_figures
+        else 0
+    )
 
     n_lines = 0
     for block in layout.blocks:
@@ -291,7 +304,10 @@ def rebuild_page(
             n_lines += len(block.lines)
         else:
             for line in block.lines:
-                _place_line(page, img, line, cache, cfg.placement)
+                if line.kind == "rule":
+                    page.draw_rect(img.rect_pt(line.bbox), color=None, fill=(0, 0, 0))
+                else:
+                    _place_line(page, img, line, cache, cfg.placement)
                 n_lines += 1
 
     return PageResult(

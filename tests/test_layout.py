@@ -51,3 +51,50 @@ def test_page_number_classification():
     ocr = OcrPage(words=words, img_w=600, img_h=800)
     layout = build_layout(ocr, binary=None, min_conf=40.0)
     assert layout.blocks[0].lines[0].kind in ("page_number", "footer")
+
+
+def test_rule_detection():
+    words = [
+        _word("texto normal", 100, 100, 250, 128),
+        _word("----", 100, 200, 400, 206),
+        _word("nota", 100, 220, 160, 240),
+    ]
+    ocr = OcrPage(words=words, img_w=600, img_h=800)
+    layout = build_layout(ocr, binary=None, min_conf=40.0)
+    kinds = [ln.kind for b in layout.blocks for ln in b.lines]
+    assert "rule" in kinds
+
+
+def test_italic_slant_detection():
+    import numpy as np
+
+    h, w = 800, 600
+    binary = np.zeros((h, w), np.uint8)
+    for y in range(100, 170):
+        x = 100 + int((y - 100) * 0.3)
+        binary[y, x : x + 6] = 255
+    for y in range(300, 370):
+        binary[y, 100:106] = 255
+    words = [
+        _word("cursiva", 90, 95, 200, 175),
+        _word("normal", 90, 295, 200, 375),
+    ]
+    ocr = OcrPage(words=words, img_w=w, img_h=h)
+    layout = build_layout(ocr, binary=binary, min_conf=40.0)
+    italic_flags = {ln.text: ln.italic for b in layout.blocks for ln in b.lines}
+    assert italic_flags.get("cursiva") is True
+    assert italic_flags.get("normal") is False
+
+
+def test_ensure_min_dpi_upscales():
+    import numpy as np
+
+    from bookrebuilder.core.renderer import PageImage, ensure_min_dpi
+
+    img = PageImage(img=np.zeros((100, 80, 3), np.uint8), sx=1.0, sy=1.0, dpi=87.0)
+    big = ensure_min_dpi(img, min_dpi=300.0)
+    assert big.dpi == 300.0
+    assert big.w > 80 and big.h > 100
+    assert abs(big.sx - 1.0 * 87 / 300) < 1e-9
+    same = ensure_min_dpi(PageImage(img=np.zeros((10, 10, 3), np.uint8), sx=1, sy=1, dpi=300), 300.0)
+    assert same.dpi == 300.0 and same.w == 10

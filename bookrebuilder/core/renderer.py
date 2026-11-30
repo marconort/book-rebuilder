@@ -111,6 +111,30 @@ def _largest_covering_image(doc: pymupdf.Document, page: pymupdf.Page):
     return xref, rect, data, arr
 
 
+def ensure_min_dpi(img: PageImage, min_dpi: float = 300.0) -> PageImage:
+    """Reescala la imagen a al menos ``min_dpi`` para que el OCR trabaje bien.
+
+    Muchos escaneos vienen a 75-150 dpi; el OCR (especialmente en texto
+    pequeño como las notas a pie) necesita ~300 dpi. Devuelve un PageImage
+    ampliado con sus factores px->pt actualizados.
+    """
+    if img.img is None or img.dpi >= min_dpi:
+        return img
+    factor = min_dpi / img.dpi
+    h, w = img.img.shape[:2]
+    big = cv2.resize(img.img, (int(w * factor), int(h * factor)), interpolation=cv2.INTER_CUBIC)
+    return PageImage(
+        img=big,
+        sx=img.sx / factor,
+        sy=img.sy / factor,
+        ox=img.ox,
+        oy=img.oy,
+        dpi=min_dpi,
+        source=f"{img.source}+upscaled",
+        raw_bytes=img.raw_bytes,
+    )
+
+
 def render_page(doc: pymupdf.Document, index: int, dpi: float = 300.0) -> PageImage:
     """Obtiene la imagen de la página ``index`` (0-based) con su mapeo a puntos."""
     page = doc[index]

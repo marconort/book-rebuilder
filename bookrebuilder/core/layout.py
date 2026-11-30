@@ -18,10 +18,23 @@ from .model import Block, Line, OcrPage, PageLayout, RawWord
 
 _DESCENDERS = set("gjpqy\u00df\u00e7\u00f0\u00fe")
 _PAGE_NUMBER_RE = re.compile(r"^\d{1,5}$")
+_RULE_CHARS = set(
+    "-\u2013\u2014_=\u2500\u2501\u2502\u2503\u2504\u2505\u2506\u2507\u2508\u2509\u250a\u250b\u250c\u250d\u250e\u250f\u2510\u2511\u2512\u2513\u2514\u2515"
+)
+
+
+def _is_rule_text(text: str) -> bool:
+    t = text.strip()
+    return len(t) >= 2 and all(ch in _RULE_CHARS for ch in t)
+
+
 _WORD_HEIGHT_FACTOR = 0.75
 _LINE_HEIGHT_FACTOR = 0.72
 _BOLD_FACTOR = 1.25
 _TITLE_RATIO = 1.35
+_ITALIC_SLOPE = 0.12
+_FOOTNOTE_Y = 0.80
+_FOOTNOTE_SIZE_RATIO = 0.9
 
 
 def _row_segments(words: list[RawWord]) -> list[list[RawWord]]:
@@ -156,13 +169,65 @@ def mark_bold(lines: list[Line], binary: np.ndarray | None) -> None:
 
 def _classify(line: Line, img_h: int, body_font_px: float) -> str:
     cy = (line.bbox[1] + line.bbox[3]) / 2
+    if _is_rule_text(line.text):
+        return "rule"
     if cy < 0.07 * img_h:
         return "page_number" if _PAGE_NUMBER_RE.match(line.text.strip()) else "header"
     if cy > 0.93 * img_h:
         return "page_number" if _PAGE_NUMBER_RE.match(line.text.strip()) else "footer"
+    if cy > _FOOTNOTE_Y * img_h and body_font_px > 0 and line.font_px < body_font_px * _FOOTNOTE_SIZE_RATIO:
+        return "footnote"
     if body_font_px > 0 and line.font_px > body_font_px * _TITLE_RATIO:
         return "title"
     return "body"
+
+
+def _slant_slope(binary: np.ndarray, bbox) -> float:
+    """Pendiente del centroide de tinta por fila (sesgo de la línea).
+
+    Texto upright ~0; cursiva ~0,15-0,35 (8-20 grados de inclinación).
+    """
+    x0, y0, x1, y1 = (int(v) for v in bbox)
+    x0, y0 = max(0, x0 - 2), max(0, y0 - 2)
+    x1 = min(binary.shape[1], x1 + 2)
+    y1 = min(binary.shape[0], y1 + 2)
+    crop = binary[y0:y1, x0:x1] > 0
+    rows = []
+    for j in range(crop.shape[0]):
+        xs = np.flatnonzero(crop[j])
+        if len(xs) >= 3:
+            rows.append((j, float(xs.mean())))
+    if len(rows) < 3:
+        return 0.0
+    ys = np.array([r[0] for r in rows], float)
+    xs = np.array([r[1] for r in rows], float)
+    denom = float(((ys - ys.mean()) ** 2).sum())
+    if denom < 1e-6:
+        return 0.0
+    return float(((ys - ys.mean()) * (xs - xs.mean())).sum() / denom)
+
+
+def mark_italic(lines: list[Line], binary: np.ndarray | None) -> None:
+    """Marca en cursiva las líneas con sesgo positivo claro (inclinación a la derecha)."""
+    if binary is None:
+        return
+    for ln in lines:
+        if ln.bold or ln.kind in ("rule",):
+            continue
+        slope = _slant_slope(binary, ln.bbox)
+        if slope > _ITALIC_SLOPE:
+            ln.italic = True
+
+
+def mark_rules(lines: list[Line], body_font_px: float) -> None:
+    """Detecta filetes horizontales finos (separadores de notas a pie, etc.)."""
+    for ln in lines:
+        if ln.kind == "rule":
+            continue
+        w = ln.bbox[2] - ln.bbox[0]
+        h = ln.bbox[3] - ln.bbox[1]
+        if body_font_px > 0 and h < 0.35 * body_font_px and w > 5 * max(1.0, h):
+            ln.kind = "rule"
 
 
 def build_layout(ocr: OcrPage, binary: np.ndarray | None = None, min_conf: float = 40.0) -> PageLayout:
@@ -172,6 +237,8 @@ def build_layout(ocr: OcrPage, binary: np.ndarray | None = None, min_conf: float
     mark_bold(lines, binary)
     sizes = sorted(ln.font_px for ln in lines if len(ln.words) >= 3)
     body_font_px = float(median(sizes)) if sizes else (median([ln.font_px for ln in lines]) if lines else 0.0)
+    mark_rules(lines, body_font_px)
+    mark_italic(lines, binary)
     for ln in lines:
         ln.kind = _classify(ln, ocr.img_h, body_font_px)
     blocks = group_blocks(lines)

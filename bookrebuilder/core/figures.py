@@ -36,6 +36,25 @@ def _merge_overlapping(rects: list[tuple[float, float, float, float]]) -> list[t
     return [(b[0], b[1], b[2], b[3]) for b in boxes]
 
 
+def _looks_like_text(roi: np.ndarray) -> bool:
+    """Heurística: el texto produce muchas bandas horizontales de tinta
+    (una por línea); los dibujos y fotos producen pocas bandas anchas."""
+    if roi.size == 0:
+        return False
+    profile = (roi > 0).sum(axis=1)
+    if profile.max() <= 0:
+        return False
+    thresh = max(1, int(0.15 * profile.max()))
+    above = profile >= thresh
+    bands = 0
+    prev = False
+    for v in above:
+        if v and not prev:
+            bands += 1
+        prev = bool(v)
+    return bands >= 4
+
+
 def detect_figures(
     binary: np.ndarray,
     ocr: OcrPage,
@@ -43,7 +62,12 @@ def detect_figures(
     max_area_frac: float = 0.85,
     keep_dubious: bool = True,
 ) -> list[FigureRegion]:
-    """Detecta regiones gráficas en la máscara binaria, excluyendo el texto OCR."""
+    """Detecta regiones gráficas en la máscara binaria, excluyendo el texto OCR.
+
+    Se descartan: regiones sólidas (manchas de tinta, densidad > 0,5), regiones
+    que tocan el borde de la página (sombras del escáner) y regiones con
+    aspecto de texto (bandas horizontales), que no son ilustraciones.
+    """
     h, w = binary.shape
     page_area = float(h * w)
     text_mask = np.zeros((h, w), np.uint8)
@@ -77,6 +101,13 @@ def detect_figures(
             continue
         density = float((roi > 0).mean())
         if density < 0.02:
+            continue
+        if density > 0.5:
+            continue
+        margin = int(0.015 * max(h, w))
+        if x <= margin or y <= margin or x + bw >= w - margin or y + bh >= h - margin:
+            continue
+        if _looks_like_text(roi):
             continue
         rects.append((x, y, x + bw, y + bh))
 
