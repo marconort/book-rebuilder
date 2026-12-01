@@ -16,6 +16,7 @@ from statistics import median
 
 import numpy as np
 
+from .docmodel import DocumentModel
 from .model import Block, Line, OcrPage, PageLayout, RawWord
 
 _DESCENDERS = set("gjpqyßçðþ")
@@ -432,12 +433,41 @@ def _sort_blocks_reading_order(blocks: list[Block], lines: list[Line], img_w: in
     return rest + sorted(foot, key=lambda b: b.bbox[1])
 
 
+def _rule_position_ok(
+    bbox: tuple[float, float, float, float],
+    lines: list[Line],
+    img_w: int,
+    img_h: int,
+    text_box: tuple[float, float, float, float] | None,
+) -> bool:
+    """Verificación de POSICIÓN de un filete (Tarea 5.3/5.4, segunda barrera anti-R10):
+    un filete solo existe en la zona de notas al pie (y > 80 %), dentro de la caja de
+    texto común del documento e inmediatamente encima de un bloque de letra más
+    pequeña. Fuera de ahí es anómalo por posición, da igual su densidad de tinta."""
+    cy = (bbox[1] + bbox[3]) / 2
+    if cy < FOOTNOTE_ZONE_FRAC * img_h:
+        return False
+    if text_box is not None:
+        tx0, ty0, tx1, ty1 = text_box
+        if bbox[0] < tx0 * img_w - 0.02 * img_w or bbox[2] > tx1 * img_w + 0.02 * img_w:
+            return False
+        if bbox[1] < ty0 * img_h - 0.02 * img_h or bbox[3] > ty1 * img_h + 0.02 * img_h:
+            return False
+    below = [
+        ln
+        for ln in lines
+        if ln.kind == "footnote" and ln.bbox[1] >= bbox[1] - 2 and ln.bbox[1] - bbox[3] < 0.10 * img_h
+    ]
+    return bool(below)
+
+
 def build_layout(
     ocr: OcrPage,
     binary: np.ndarray | None = None,
     min_conf: float = 40.0,
     native_binary: np.ndarray | None = None,
     native_scale: float = 1.0,
+    model: DocumentModel | None = None,
 ) -> PageLayout:
     """Construye la jerarquía líneas/bloques de una página OCR, en orden de lectura.
 
@@ -446,7 +476,10 @@ def build_layout(
     Si se pasa ``native_binary`` (binario a resolución nativa) con
     ``native_scale`` > 1, los filetes morfológicos se detectan a resolución
     nativa (un filete fino de 1-2 px puede perderse al reescalar el binario a
-    dpi de OCR) y sus bboxes se reescalan a la escala de ``ocr``.
+    dpi de OCR) y sus bboxes se reescalan a la escala de ``ocr``. Si se pasa
+    ``model`` (modelo del documento), la clasificación de título/nota usa el
+    tamaño de cuerpo GLOBAL del modelo y los filetes se filtran por posición
+    (zona de notas + caja de texto común).
     """
     words = [w for w in ocr.words if w.text.strip() and w.conf >= _LOW_CONF_FLOOR]
     for w in words:
@@ -457,9 +490,10 @@ def build_layout(
     mark_bold(lines, binary, body_font_px)
     mark_rules(lines, body_font_px)
     mark_italic(lines, binary)
+    body_ref = model.body_font_px if model is not None and model.body_font_px > 0 else body_font_px
     for ln in lines:
         if ln.kind != "rule":
-            ln.kind = _classify(ln, ocr.img_h, body_font_px)
+            ln.kind = _classify(ln, ocr.img_h, body_ref)
         low_ratio = sum(1 for w in ln.words if w.low_conf) / max(1, len(ln.words))
         ln.needs_refine = ln.kind in ("header", "footer", "page_number", "footnote") or low_ratio > 0.3
     text_rules = [ln for ln in lines if ln.kind == "rule"]
@@ -471,6 +505,8 @@ def build_layout(
         ]
     else:
         morph_rules = detect_rules(binary, ocr.img_w, ocr.img_h, lines) if binary is not None else []
+    text_box = model.text_box if model is not None else None
+    morph_rules = [r for r in morph_rules if _rule_position_ok(r.bbox, lines, ocr.img_w, ocr.img_h, text_box)]
     rules = text_rules + morph_rules
     blocks = group_blocks([ln for ln in lines if ln.kind != "rule"])
     blocks = _merge_footnote_block(blocks)

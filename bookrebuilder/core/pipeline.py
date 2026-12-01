@@ -20,16 +20,10 @@ import numpy as np
 import pymupdf
 
 from .config import JobConfig
+from .docmodel import build_document_model
 from .figures import detect_figures
 from .fonts import resolve_font_set
-from .headers import (
-    HEADER_STRIP_FRAC,
-    HEADER_ZONE_FRAC,
-    MAX_SAMPLES,
-    MIN_SAMPLES,
-    apply_header_model,
-    build_header_model,
-)
+from .headers import MAX_SAMPLES, MIN_SAMPLES, apply_header_model
 from .image_clean import clean_image
 from .layout import _PAGE_NUMBER_RE, _bbox_of, _estimate_baseline, build_layout, group_lines, is_suspicious_word
 from .model import Block, FigureRegion, Line, OcrPage, PageLayout, PageResult, RawWord, Report
@@ -116,30 +110,40 @@ def _refine_line(engine, gray, line: Line, language: str, min_conf: float):
     return not line.needs_refine, False
 
 
-def _header_strip_text(src, index: int, cfg: JobConfig, engine) -> str:
-    """OCR barato de la franja superior (y < 12 %) de una página; devuelve el texto
-    de la zona de cabecera (centro y < 7 % de la altura), o "" si falla."""
+def _prepare_page(src, index: int, cfg: JobConfig):
+    """Renderiza y limpia una página a resolución nativa y prepara la imagen de OCR
+    reescalada a ``cfg.ocr_dpi``. Devuelve (work, binary_native, scale, gray_ocr)."""
     img = render_page(src, index, dpi=cfg.dpi)
     cleaned = clean_image(img.img)
-    h, w = cleaned.gray.shape
-    strip_h = max(1, int(HEADER_STRIP_FRAC * h))
-    strip = cleaned.gray[:strip_h]
     scale = max(1.0, cfg.ocr_dpi / img.dpi) if img.dpi > 0 else 1.0
     if scale > 1.0:
-        strip = cv2.resize(strip, (int(w * scale), int(strip_h * scale)), interpolation=cv2.INTER_CUBIC)
-    try:
-        res = engine.run(strip, cfg.language, psm=6)
-    except Exception:
-        return ""
-    limit = HEADER_ZONE_FRAC * h * scale
-    words = [wd for wd in res.words if wd.text.strip() and (wd.y0 + wd.y1) / 2 < limit]
-    words.sort(key=lambda wd: (wd.y0, wd.x0))
-    return " ".join(wd.text for wd in words)
+        h, w = cleaned.gray.shape
+        size = (int(w * scale), int(h * scale))
+        gray_ocr = cv2.resize(cleaned.gray, size, interpolation=cv2.INTER_CUBIC)
+        color_ocr = cv2.resize(cleaned.color, size, interpolation=cv2.INTER_CUBIC)
+    else:
+        gray_ocr = cleaned.gray
+        color_ocr = cleaned.color
+    work = PageImage(
+        img=color_ocr,
+        sx=img.sx / scale,
+        sy=img.sy / scale,
+        ox=img.ox,
+        oy=img.oy,
+        dpi=img.dpi * scale,
+        source=f"{img.source}+ocr{int(img.dpi * scale)}",
+        raw_bytes=img.raw_bytes,
+    )
+    work.pack()
+    return work, cleaned.binary, scale, gray_ocr
 
 
-def _sample_header_model(pool, src, infos, selected, cfg: JobConfig, engine):
-    """Pre-pasada: OCR de la franja superior de hasta MAX_SAMPLES páginas elegidas
-    uniformemente y voto de plantilla por paridad. None si no hay quórum."""
+def _sample_document_model(pool, src, infos, selected, cfg: JobConfig, engine, pending: dict):
+    """Pre-pasada (Tarea 5): OCR completo de hasta MAX_SAMPLES páginas elegidas
+    uniformemente —cuyos resultados quedan cacheados en ``pending`` para el bucle
+    principal, sin re-OCR— y construcción del modelo del documento: plantillas de
+    cabecera por paridad + folios, tamaño de cuerpo GLOBAL y caja de texto común.
+    None si no hay suficientes páginas para muestrear."""
     candidates = [
         p - 1
         for p in sorted(selected)
@@ -152,16 +156,43 @@ def _sample_header_model(pool, src, infos, selected, cfg: JobConfig, engine):
         sample = sorted({candidates[int(k * step)] for k in range(MAX_SAMPLES)})
     else:
         sample = candidates
-    futures = {pool.submit(_header_strip_text, src, i, cfg, engine): i for i in sample}
-    samples: list[tuple[int, str]] = []
-    for fut, i in futures.items():
+    for i in sample:
+        if i not in pending:
+            work, binary_native, scale, gray_ocr = _prepare_page(src, i, cfg)
+            pending[i] = (infos[i], work, binary_native, scale, pool.submit(engine.run, gray_ocr, cfg.language))
+    samples: list[dict] = []
+    for i in sample:
         try:
-            txt = fut.result()
+            _, _, binary_native, scale, future = pending[i]
+            ocr = future.result()
         except Exception:
-            txt = ""
-        if txt.strip():
-            samples.append((i, txt))
-    return build_header_model(samples)
+            continue
+        if scale > 1.0:
+            binary_ocr = cv2.resize(binary_native, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
+        else:
+            binary_ocr = binary_native
+        layout = build_layout(
+            ocr, binary_ocr, min_conf=cfg.min_word_conf, native_binary=binary_native, native_scale=scale
+        )
+        header_text = ""
+        for b in layout.blocks:
+            for ln in b.lines:
+                if ln.kind in ("header", "page_number"):
+                    header_text = ln.text
+                    break
+            if header_text:
+                break
+        body_lines = [ln for b in layout.blocks for ln in b.lines if ln.kind in ("body", "title")]
+        box = None
+        if body_lines and layout.img_w > 0 and layout.img_h > 0:
+            box = (
+                min(ln.bbox[0] for ln in body_lines) / layout.img_w,
+                min(ln.bbox[1] for ln in body_lines) / layout.img_h,
+                max(ln.bbox[2] for ln in body_lines) / layout.img_w,
+                max(ln.bbox[3] for ln in body_lines) / layout.img_h,
+            )
+        samples.append({"index": i, "header_text": header_text, "body_font_px": layout.body_font_px, "box": box})
+    return build_document_model(samples)
 
 
 def _refine_footnote_region(engine, gray, layout: PageLayout, language: str, min_conf: float):
@@ -249,36 +280,15 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
         workers = max(1, cfg.workers)
         with ThreadPoolExecutor(max_workers=workers) as pool:
             pending: dict[int, tuple] = {}
-            header_model = _sample_header_model(pool, src, infos, selected, cfg, engine)
+            doc_model = _sample_document_model(pool, src, infos, selected, cfg, engine, pending)
+            header_model = doc_model.header if doc_model is not None else None
 
             def submit(index: int) -> None:
                 """Renderiza y limpia a resolución nativa (barato) y lanza el OCR
                 en paralelo sobre la imagen reescalada a ``cfg.ocr_dpi``."""
-                info = infos[index]
-                img = render_page(src, index, dpi=cfg.dpi)
-                cleaned = clean_image(img.img)
-                scale = max(1.0, cfg.ocr_dpi / img.dpi) if img.dpi > 0 else 1.0
-                if scale > 1.0:
-                    h, w = cleaned.gray.shape
-                    size = (int(w * scale), int(h * scale))
-                    gray_ocr = cv2.resize(cleaned.gray, size, interpolation=cv2.INTER_CUBIC)
-                    color_ocr = cv2.resize(cleaned.color, size, interpolation=cv2.INTER_CUBIC)
-                else:
-                    gray_ocr = cleaned.gray
-                    color_ocr = cleaned.color
-                work = PageImage(
-                    img=color_ocr,
-                    sx=img.sx / scale,
-                    sy=img.sy / scale,
-                    ox=img.ox,
-                    oy=img.oy,
-                    dpi=img.dpi * scale,
-                    source=f"{img.source}+ocr{int(img.dpi * scale)}",
-                    raw_bytes=img.raw_bytes,
-                )
-                work.pack()
+                work, binary_native, scale, gray_ocr = _prepare_page(src, index, cfg)
                 future = pool.submit(engine.run, gray_ocr, cfg.language)
-                pending[index] = (info, work, cleaned.binary, scale, future)
+                pending[index] = (infos[index], work, binary_native, scale, future)
 
             for index in range(total):
                 page_no = index + 1
@@ -327,7 +337,12 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                 else:
                     binary_ocr = binary_native
                 layout = build_layout(
-                    ocr, binary_ocr, min_conf=cfg.min_word_conf, native_binary=binary_native, native_scale=scale
+                    ocr,
+                    binary_ocr,
+                    min_conf=cfg.min_word_conf,
+                    native_binary=binary_native,
+                    native_scale=scale,
+                    model=doc_model,
                 )
                 fallback_regions: list = []
                 footnote_dubious = any(

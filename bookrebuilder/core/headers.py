@@ -22,8 +22,6 @@ from statistics import median
 
 from .model import Line, PageLayout, RawWord
 
-HEADER_STRIP_FRAC = 0.12
-HEADER_ZONE_FRAC = 0.07
 MIN_SAMPLES = 4
 QUORUM_MIN_VOTES = 2
 QUORUM_FRAC = 0.5

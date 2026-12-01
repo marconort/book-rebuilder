@@ -135,7 +135,7 @@ entre ellos para que el texto siga siendo buscable.
   apalancas: `-j` (workers = núcleos), `--ocr-dpi`, limpieza/figuras a resolución nativa.
   No reescribir en Rust salvo un módulo puntual vía PyO3 si el perfil lo demuestra.
 
-## 10. Estado actual (última actualización: pasos 0-5 de la segunda auditoría, PR #2 §5-8)
+## 10. Estado actual (última actualización: pasos 0-5 + Tarea 5 (modelo de documento), PR #2 §5-8)
 
 Pasos 0-3 aplicados sobre la segunda auditoría (PR #2, `EVALUACION_EXTERNA.md` §5-8 + Apéndice B),
 un commit por paso con suite verde: Paso 0 fixture `tests/verificar_salida.py` (Apéndice B v2
@@ -151,7 +151,13 @@ de cabecera por paridad (`core/headers.py`): pre-pasada OCR de la franja superio
 cabecera que no casa -> región a imagen; forma ok pero número mal -> corregido a índice+offset;
 nº de página == índice+offset comprobado; Paso 5 nota al pie como región: re-OCR del recorte
 completo (3x, psm 6) con fallback a imagen si falla, bloque único de nota ordenado solo por y y
-siempre al final del orden de lectura.
+siempre al final del orden de lectura; Tarea 5: `core/docmodel.py` — pre-pasada que OCRa hasta 8
+páginas muestreadas (resultados reutilizados en el bucle principal, sin re-OCR) y produce el modelo
+del documento: plantillas de cabecera/folios, tamaño de cuerpo GLOBAL (mediana de la muestra) para
+la clasificación y caja de texto común (márgenes, en fracciones de página); los filetes solo se
+aceptan por POSICIÓN (zona de notas y > 80 %, dentro de la caja, encima de un bloque de letra
+menor) además de por densidad/aislamiento. El modelo registra su propia confianza y las páginas
+que lo contradigan son excepciones justificadas (región a imagen), nunca se fuerza la plantilla.
 
 Rama `vibe/bookrebuilder-fase2-fe9118`, PR #1 (borrador) en github.com/marconort/book-rebuilder.
 Base: `7da8947` (soporte entrada ocrmypdf). Tras la auditoría externa (rama
