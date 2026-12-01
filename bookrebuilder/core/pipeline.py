@@ -81,9 +81,7 @@ def _refine_line(engine, gray, line: Line, language: str, min_conf: float):
     conservarse como imagen."""
     old_text = line.text
     new_words = _refine_region(engine, gray, line.bbox, language, scale=3, psm=7, min_conf=min_conf)
-    if new_words and (
-        _mean_conf(new_words) >= max(_mean_conf(line.words), min_conf) or len(new_words) > len(line.words)
-    ):
+    if new_words and _mean_conf(new_words) > _mean_conf(line.words) and _mean_conf(new_words) >= min_conf:
         line.words = new_words
         line.bbox = _bbox_of(new_words)
         line.baseline_px = _estimate_baseline(new_words, line.bbox)
@@ -229,7 +227,9 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                             if line.kind == "rule" or not line.needs_refine:
                                 continue
                             ok, fb = _refine_line(engine, gray_ocr, line, cfg.language, cfg.min_word_conf)
-                            if fb:
+                            if fb or (
+                                not ok and _mean_conf([w for w in line.words if not w.low_conf]) < cfg.min_word_conf
+                            ):
                                 fallback_regions.append(line.bbox)
                 if cfg.keep_figures:
                     if scale > 1.0:
