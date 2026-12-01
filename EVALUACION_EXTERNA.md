@@ -1,7 +1,7 @@
 # BookRebuilder — Informe de evaluación externa y entrega de código para auditoría independiente
 
 **Repositorio:** `marconort/book-rebuilder`, PR #1 (`vibe/bookrebuilder-fase2-fe9118`)
-**Código incluido:** commit `9d4ce81` (última cabeza del PR al cierre de este informe; incluye el fix R1/R2 aún NO evaluado)
+**Código incluido:** commit `9d4ce81` (estado evaluado en el intento 3; el HEAD vigente del PR #1 es `7da8947`, que añade el soporte ocrmypdf descrito en §7 — los hallazgos H1–H6 de la auditoría se han verificado sobre `7da8947`)
 **Evaluaciones:** tres rondas sobre el mismo extracto de *La doctrina del shock*, Naomi Klein, ed. Paidós ("Agradecimientos", 8 páginas): intento 1 (commit base del PR), intento 2 (commit `9383900`) e intento 3 (commit `9d4ce81`, código incluido aquí)
 
 > **Propósito de este documento.** El programa se evaluó dos veces sobre el mismo extracto. Tras aplicar los fixes de la primera evaluación, **el resultado empeoró de forma neta**. Este documento entrega al auditor (humano u otra IA): (1) la metodología reproducible, (2) las métricas medidas en ambos intentos, (3) la atribución de cada defecto al código exacto que lo produce, y (4) el código completo del programa. El objetivo es un diagnóstico independiente de **por qué cada ronda de fixes empeora el resultado**, antes de seguir iterando a ciegas.
@@ -121,6 +121,34 @@ Métricas: 8/8 páginas exactas; **3.174 palabras** (mejor valor de los tres int
 5. **R10 muestra que las heurísticas se aplican sin contrastar contra el original**: un detector de filetes debería verificar tinta real en la imagen original en ese rectángulo antes de pintar; y los tests no comparan nº de dibujos/objetos del resultado contra el original.
 
 Orden de trabajo recomendado ANTES de cualquier nuevo fix: (1) construir el fixture (original + salida + tests de las secciones 1.3–1.6); (2) hacer verde el caso base (tokens, estilos, encabezados, nº de dibujos ≤ nº del original); (3) solo entonces, un fix por defecto con test por defecto. **No seguir iterando sin medir.** Tres iteraciones confirman la tendencia: sin fixture, cada ronda corrige a lo que apunta y rompe algo al lado (D-fixes→R1/R2→R10).
+
+## 7. Verificación de la auditoría técnica independiente
+
+Una auditoría externa (ChatGPT) sobre este expediente y el intento 3 fue verificada hallazgo a hallazgo contra el código real del PR #1. **Los 6 hallazgos existen en el código tal como se describen.** Evidencia por hallazgo:
+
+| Hallazgo de la auditoría | Veredicto | Evidencia en el código |
+|---|---|---|
+| H1 — el pipeline ignora el `ok` de `_refine_line()` | ✅ confirmado | `pipeline.py:231`: `ok, fb = _refine_line(...)`; `ok` no se vuelve a usar |
+| H2 — detección de cursivas por palabra excesivamente sensible | ✅ confirmado | coincide con las mediciones del intento 3 (§5): 597 palabras con estilo falso |
+| H3 — herencia indiscriminada de estilos de línea a palabra | ✅ confirmado | `rebuild.py:92`: `style = (w.bold or line_bold, w.italic or line_italic)` |
+| H4 — filetes morfológicos → barras negras; `mark_rules` sobrescrito por `_classify` | ✅ confirmado | `detect_rules()` en `layout.py:264` (cv2.MORPH_OPEN); `mark_rules` en `layout.py:345` seguido de `ln.kind = _classify(...)` en `:348` que sobrescribe incondicionalmente |
+| H5 — orden de lectura de notas al pie con heurística simple | ✅ confirmado | `_sort_blocks_reading_order` en `layout.py:318` |
+| H6 — el re-OCR se acepta con un criterio débil | ✅ confirmado | `pipeline.py:84-85`: `... or len(new_words) > len(line.words)` — "más palabras" sin comparar calidad (causa medida de "20 — Ladoctrina" y "1/") |
+
+### Correcciones que la auditoría necesita antes de aplicar
+
+1. **Base de trabajo desactualizada.** La auditoría audita `9d4ce81`, pero el HEAD del PR #1 es **`7da8947`**, que añade el soporte de entrada ocrmypdf (capa OCR invisible → reconstrucción; `PageInfo.has_ocr_layer`, texto visible vs. invisible en `pdf_analyzer`, silencio de errores ICC de MuPDF) con 2 tests e2e nuevos. Ningún hallazgo H1–H6 se ve afectado por ese commit, pero **todo fix debe partir de `7da8947`**, o se perderá el soporte ocrmypdf.
+2. **H1 requiere un matiz que cambia el fix.** `fb` SÍ cubre cabeceras/pies/números/notas con condiciones explícitas (`pipeline.py:94-104`: low_ratio > 0,3, regex de número de página, pérdida de dígitos, conf. media). **El agujero real de ignorar `ok` son las líneas de CUERPO** con `needs_refine=True` que no mejoran: se dibujan como texto vectorial sin garantía. El fix correcto: usar `ok=False` para forzar re-OCR adicional o fallback a imagen **solo si además la conf. media de la línea queda bajo el umbral** — no por el simple hecho de no haber mejorado (un recorte de imagen por línea de cuerpo es un híbrido indeseable).
+3. **H2 mezcla dos números.** Mediciones del intento 3: **597 palabras con estilo falso de 3.174 = 18,8 %** (568 cursiva + 27 negrita + 2 negritacursiva). El "568 → 17,9 %" de la auditoría es solo la cursiva. Fijar 597/18,8 % como métrica de referencia del fix.
+4. **H4: añadir la evidencia ya medida y el invariante que la habría cazado.** Coordenadas de las 15 barras en §5 (p1 y=200–203 x=271–365; p4 y=88–91 x=104–189; p6 y=1147–1151 x=65–161 y x=231–382…). Invariante de test: **nº de elementos gráficos del resultado ≤ nº del original** (aquí 15 > 1, y el filete real de p8 sigue sin detectarse). Ese test habría cazado R10 automáticamente.
+5. **El fixture no debe romper lo ya verde.** La batería debe incluir los tests existentes: `tests/test_regression_styles.py` (estilos <1 %, tokens ≥80 %), los 2 tests de entrada ocrmypdf de `tests/test_pipeline_e2e.py` (0 copiadas, capa invisible no persiste), suite completa (34 tests) + `ruff check` + `ruff format --check` tras cada fix, como exige `AGENTS.md`.
+
+### Nota sobre el resto del documento de auditoría
+
+El plan de trabajo (congelar fixture → correcciones → un cambio por vez con métricas globales) y el criterio conservador de su sección 5 coinciden con la conclusión de las tres evaluaciones de este expediente (patrón D-fixes→R1/R2→R10: iterar sin batería global empeora el producto) y con la norma del `AGENTS.md` del repo ("una página de baja confianza se conserva como imagen antes que imprimir texto dudoso"). La métrica 5 (error geométrico) debe fijar el método para ser reproducible: OCR externo a 300 dpi como referencia y mediana/p90/p95/máx en pt, tal como se describe en §1.
+
+---
+
 
 ---
 ---
