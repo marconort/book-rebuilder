@@ -97,6 +97,28 @@ def _line_spans(words):
     return spans
 
 
+def _word_gaps_ok(img: PageImage, spans, cache: FontCache, fontset: FontSet, fs: float) -> bool:
+    """True si cada palabra renderizada cabe en el hueco hasta la x0 de la
+    siguiente con un margen de al menos medio espacio. Si no cabe, el extractor
+    de texto suelda los tokens vecinos (R2: 'fueronnuestrohogar') y el PDF deja
+    de ser buscable; en ese caso conviene colocar la línea completa con espacios
+    reales."""
+    words = [w for _, span_words in spans for w in span_words]
+    widths: list[float] = []
+    space_w = 0.0
+    for (bold, italic), span_words in spans:
+        file = fontset.file_for(bold=bold, italic=italic)
+        font, _, _ = cache.entry(file, bold, italic)
+        space_w = max(space_w, font.text_length(" ", fontsize=fs))
+        widths.extend(font.text_length(w.text, fontsize=fs) for w in span_words)
+    min_gap = max(0.5 * space_w, 0.75)
+    for i in range(len(words) - 1):
+        gap = img.x_pt(words[i + 1].x0) - (img.x_pt(words[i].x0) + widths[i])
+        if gap < min_gap:
+            return False
+    return True
+
+
 def _place_line(
     page: pymupdf.Page,
     img: PageImage,
@@ -115,17 +137,13 @@ def _place_line(
     Las líneas de cuerpo "llenas" (su x1 llega al borde derecho común) se colocan
     palabra a palabra en sus x OCR originales: así se imita la justificación del
     original (los huecos entre palabras ya vienen ensanchados en el escaneo).
+    PERO solo si cada palabra renderizada cabe en el hueco hasta la siguiente
+    (_word_gaps_ok): si la fuente es más ancha que los huecos del OCR, la
+    extracción suelda tokens y se usa la colocación de línea con espacios reales.
     """
     words = line.words
     if not words or not "".join(w.text for w in words).strip():
         return
-    if (
-        line.kind in _BODY_KINDS
-        and justify_right_px > 0
-        and len(words) >= 4
-        and line.bbox[2] >= justify_right_px - 0.02 * img.w
-    ):
-        placement = "word"
     fontset = cache.set_for(line, cache.headings)
     base_pt = img.y_pt(line.baseline_px)
     if line.kind in _BODY_KINDS and body_fs_pt > 0:
@@ -139,7 +157,16 @@ def _place_line(
                 else pymupdf.Font(fontname=base14_name())
             )
             fs = _line_font_size(font0, line.text, (line.bbox[2] - line.bbox[0]) * img.sx, fs)
-    for span_idx, ((bold, italic), span_words) in enumerate(_line_spans(words)):
+    spans = _line_spans(words)
+    if (
+        line.kind in _BODY_KINDS
+        and justify_right_px > 0
+        and len(words) >= 4
+        and line.bbox[2] >= justify_right_px - 0.02 * img.w
+        and _word_gaps_ok(img, spans, cache, fontset, fs)
+    ):
+        placement = "word"
+    for span_idx, ((bold, italic), span_words) in enumerate(spans):
         file = fontset.file_for(bold=bold, italic=italic)
         font, alias, fontfile = cache.entry(file, bold, italic)
         if placement == "word":
