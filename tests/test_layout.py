@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import numpy as np
+
 from bookrebuilder.core.layout import build_layout, group_lines
 from bookrebuilder.core.model import Line, OcrPage, RawWord
 
@@ -363,3 +365,24 @@ def test_two_real_columns_detected():
     lines = [ln(100, 100 + i * 30, 1000) for i in range(20)] + [ln(1200, 100 + i * 30, 2100) for i in range(20)]
     bounds = _detect_column_boundaries(lines, 2277)
     assert len(bounds) == 1 and 500 < bounds[0] < 700  # punto medio del hueco
+
+
+def test_proj_slant_upright_with_accents_is_not_italic():
+    """Regresión vidal: texto recto con acentos (É, è, ç) daba falsas cursivas con
+    el slant de borde izquierdo; por proyección vertical da theta ~ 0."""
+    import pymupdf
+
+    from bookrebuilder.core.layout import _line_slant
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((72, 100), "quelles proportions numériques en É è ç occupe-t-elle", fontname="tiro", fontsize=11)
+    page.insert_text((72, 140), "ligne vraiment en cursiva du paragraphe entier ici", fontname="tiit", fontsize=11)
+    pix = page.get_pixmap(dpi=300, colorspace=pymupdf.csGRAY)
+    arr = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width)
+    binary = (arr < 128).astype(np.uint8) * 255
+    s = 300 / 72
+    t_recta = _line_slant(binary, (int(70 * s), int(88 * s), int(520 * s), int(106 * s)))
+    t_cursiva = _line_slant(binary, (int(70 * s), int(128 * s), int(520 * s), int(146 * s)))
+    assert t_recta is not None and t_recta < 0.10, f"recta con acentos: {t_recta}"
+    assert t_cursiva is not None and t_cursiva >= 0.15, f"cursiva real: {t_cursiva}"

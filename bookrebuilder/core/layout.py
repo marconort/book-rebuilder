@@ -32,8 +32,8 @@ _BOLD_FILL_FACTOR = 1.25
 _BOLD_MIN_WORD_LEN = 6
 _BOLD_MIN_H_FRAC = 0.6
 _TITLE_RATIO = 1.35
-_ITALIC_SLOPE_MIN = 0.45
-_ITALIC_SLOPE_REL = 0.25
+_ITALIC_THETA_MIN = 0.15  # ~8,5 grados de sesgo hacia la derecha (cursiva real ~0,2-0,3)
+_ITALIC_THETA_REL = 0.10
 _ITALIC_MIN_WORD_H = 5
 FOOTNOTE_ZONE_FRAC = 0.80
 _FOOTNOTE_SIZE_RATIO = 0.9
@@ -217,61 +217,65 @@ def mark_bold(lines: list[Line], binary: np.ndarray | None, body_font_px: float 
 
 
 def _line_slant(binary: np.ndarray, bbox) -> float | None:
-    """Sesgo de una línea: pendiente del BORDE IZQUIERDO de tinta por fila,
-    estimada con Theil-Sen (mediana de pendientes por pares). En coordenadas de
-    imagen (y hacia abajo) la cursiva real (/) da pendiente NEGATIVA; el texto
-    recto da ~0. Devuelve None si hay demasiadas pocas filas con tinta."""
+    """Sesgo de una línea por PROYECCIÓN VERTICAL (robusto): para cada ángulo
+    candidato theta se esquiva el recorte (x' = x + theta*y) y se mide la
+    concentración de la proyección en columnas (suma de cuadrados). El texto
+    recto concentra en theta ~ 0; la cursiva (que se inclina a la derecha abajo)
+    concentra en theta positivo (~0,2-0,3). A diferencia del borde izquierdo por
+    fila (Theil-Sen sobre xmin), la proyección usa TODA la tinta de la línea y no
+    se falsea con acentos (É, è) o comas del borde izquierdo: en el extracto
+    Vidal daba falsas cursivas de hasta -1,1 con borde izquierdo y 0,00 con
+    proyección. Devuelve None si hay poca tinta."""
+    import cv2
+
     x0, y0, x1, y1 = (int(v) for v in bbox)
     x0, y0 = max(0, x0 - 1), max(0, y0 - 1)
     x1 = min(binary.shape[1], x1 + 1)
     y1 = min(binary.shape[0], y1 + 1)
-    crop = binary[y0:y1, x0:x1] > 0
-    pts = []
-    for j in range(crop.shape[0]):
-        xs = np.flatnonzero(crop[j])
-        if len(xs) >= 1:
-            pts.append((j, float(xs.min())))
-    if len(pts) < 3:
+    crop = (binary[y0:y1, x0:x1] > 0).astype(np.float32)
+    h, w = crop.shape
+    if h < 3 or w < 3 or crop.sum() < 30:
         return None
-    slopes = []
-    for a in range(len(pts)):
-        ya, xa = pts[a]
-        for b in range(a + 1, len(pts)):
-            yb, xb = pts[b]
-            if yb > ya:
-                slopes.append((xb - xa) / (yb - ya))
-    if not slopes:
-        return None
-    return float(median(slopes))
+    best_theta, best_score = 0.0, -1.0
+    for theta in np.arange(-1.0, 1.01, 0.05):
+        m = np.float32([[1, theta, 0], [0, 1, 0]])
+        shifted = cv2.warpAffine(crop, m, (w, h), flags=cv2.INTER_LINEAR, borderValue=0)
+        colsum = shifted.sum(axis=0)
+        score = float((colsum**2).sum())
+        if score > best_score:
+            best_score, best_theta = score, float(theta)
+    return best_theta
 
 
 def mark_italic(lines: list[Line], binary: np.ndarray | None) -> None:
-    """Marca cursiva SOLO a nivel de línea y con EVIDENCIA FUERTE: sesgo del
-    borde izquierdo de toda la línea <= -0,45 absoluto y <= mediana de página
-    - 0,25. En escaneos reales de baja calidad las líneas rectas miden hasta
-    ~-0,40 (ruido de escaneo), mientras que las cursivas reales miden <= -0,6;
-    por debajo de -0,45 no hay falsos. La detección por palabra está
-    desactivada a propósito: el slant por palabra está INVERTIDO (las palabras
-    rectas miden más "cursivas" que las reales, auditoría PR #2).
-    Limitación conocida: las cursivas incrustadas en un párrafo recto quedan
-    como redonda hasta que exista un detector con señal válida."""
+    """Marca cursiva SOLO a nivel de línea y con EVIDENCIA FUERTE: sesgo por
+    proyección vertical (theta) >= max(0,15, mediana de página + 0,10). Medido:
+    texto recto da theta ~ 0 (±0,05) incluso con acentos; la cursiva real da
+    ~0,2-0,3; el método de borde izquierdo daba falsas cursivas hasta -1,1 en
+    libros con acentos (Vidal). La detección por palabra sigue DESACTIVADA (el
+    slant por palabra está invertido, auditoría PR #2). Limitación conocida:
+    las cursivas incrustadas en un párrafo recto quedan como redonda."""
     if binary is None:
         return
-    line_slopes: dict[int, float] = {}
+    line_thetas: dict[int, float] = {}
     for ln in lines:
-        s = _line_slant(binary, ln.bbox)
-        if s is not None:
-            line_slopes[id(ln)] = s
-    if not line_slopes:
+        t = _line_slant(binary, ln.bbox)
+        if t is not None:
+            line_thetas[id(ln)] = t
+    if not line_thetas:
         return
-    page_median = float(median(line_slopes.values()))
-    line_threshold = min(-_ITALIC_SLOPE_MIN, page_median - _ITALIC_SLOPE_REL)
+    page_median = float(median(line_thetas.values()))
+    theta_threshold = max(_ITALIC_THETA_MIN, page_median + _ITALIC_THETA_REL)
     for ln in lines:
-        ls = line_slopes.get(id(ln))
-        if ls is not None and ls < line_threshold:
-            ln.italic = True
-            for w in ln.words:
-                w.italic = True
+        t = line_thetas.get(id(ln))
+        if t is None or t < theta_threshold:
+            continue
+        letters = [c for c in ln.text if c.isalpha()]
+        if letters and sum(c.isupper() for c in letters) / len(letters) > 0.9:
+            continue  # línea en VERSALES (títulos): la proyección se falsea (É, È)
+        ln.italic = True
+        for w in ln.words:
+            w.italic = True
 
 
 def mark_rules(lines: list[Line], body_font_px: float) -> None:
