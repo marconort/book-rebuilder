@@ -137,3 +137,71 @@ def test_footnote_block_reads_after_body():
     texts = [" ".join(ln.text for ln in b.lines) for b in layout.blocks]
     assert any("linea cuerpo" in t for t in texts)
     assert texts[-1].strip().startswith("1 nota"), f"la nota debe ir al final: {texts}"
+
+
+def test_detect_rules_excludes_by_overlap_not_center():
+    """Un componente cuyo CENTRO queda fuera del bbox de línea pero que solapa
+    la línea debe excluirse (serifs de letras, R10); antes solo se miraba el centro."""
+    import cv2
+    import numpy as np
+
+    from bookrebuilder.core.layout import Line, detect_rules
+
+    binary = np.zeros((1400, 1000), np.uint8)
+    cv2.rectangle(binary, (600, 1200), (900, 1203), 255, -1)
+    line = Line(words=[_word("texto", 800, 1190, 1000, 1240)], bbox=(800, 1190, 1000, 1240))
+    rules = detect_rules(binary, 1000, 1400, [line])
+    assert rules == [], f"componente solapado con línea debe excluirse: {rules}"
+
+
+def test_detect_rules_keeps_rule_above_footnote_line():
+    """El filete real de la nota al pie queda FUERA (arriba) del bbox de la
+    línea de la nota: debe detectarse."""
+    import cv2
+    import numpy as np
+
+    from bookrebuilder.core.layout import Line, detect_rules
+
+    binary = np.zeros((1400, 1000), np.uint8)
+    cv2.rectangle(binary, (100, 1180), (900, 1183), 255, -1)
+    cv2.putText(binary, "1 nota al pie de pagina", (100, 1230), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 255, 2)
+    line = Line(words=[_word("1 nota al pie", 100, 1210, 500, 1240)], bbox=(100, 1210, 500, 1240))
+    rules = detect_rules(binary, 1000, 1400, [line])
+    assert len(rules) == 1
+    assert abs(rules[0].bbox[1] - 1180) <= 2
+
+
+def test_detect_rules_relaxed_width_for_near_solid():
+    """Componente casi sólido (relleno >= 90%) y corto: ancho mínimo relajado
+    (2% de la página) para recuperar filetes reales troceados."""
+    import cv2
+    import numpy as np
+
+    from bookrebuilder.core.layout import _is_rule_component, detect_rules
+
+    binary = np.zeros((1400, 1000), np.uint8)
+    cv2.rectangle(binary, (100, 700), (129, 702), 255, -1)
+    rules = detect_rules(binary, 1000, 1400, [])
+    assert len(rules) == 1, "segmento casi sólido de 3% del ancho debe ser filete"
+    assert _is_rule_component(30, 3, 90, 1000, 1400) is True
+    assert _is_rule_component(30, 3, 45, 1000, 1400) is False, "relleno 50% no basta (>50%)"
+    assert _is_rule_component(30, 3, 30, 1000, 1400) is False
+    assert _is_rule_component(40, 3, 100, 1000, 1400) is False, "ancho < 5% y relleno 83% (no casi sólido)"
+    assert _is_rule_component(60, 3, 120, 1000, 1400) is True, "ancho >= 5% con relleno > 50%"
+    assert _is_rule_component(60, 40, 2400, 1000, 1400) is False, "demasiado alto"
+
+
+def test_detect_rules_text_serifs_not_rules():
+    """Invariante R10: una página de solo texto no produce filetes (los serifs
+    quedan dentro de los bboxes de línea y se excluyen por solape)."""
+    import cv2
+    import numpy as np
+
+    from bookrebuilder.core.layout import Line, detect_rules
+
+    binary = np.zeros((1400, 1000), np.uint8)
+    for y in range(300, 340, 4):
+        cv2.putText(binary, "parrafo de texto normal del libro", (100, y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 255, 2)
+    lines = [Line(words=[_word("parrafo de texto", 100, 290, 500, 360)], bbox=(100, 290, 500, 360))]
+    rules = detect_rules(binary, 1000, 1400, lines)
+    assert rules == [], f"serifs del texto no deben ser filetes: {rules}"

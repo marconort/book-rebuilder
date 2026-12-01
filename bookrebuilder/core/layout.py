@@ -270,9 +270,40 @@ def mark_rules(lines: list[Line], body_font_px: float) -> None:
             ln.kind = "rule"
 
 
+def _is_rule_component(w: int, h: int, area: int, img_w: int, img_h: int) -> bool:
+    """Un componente del abierto horizontal es filete si es fino y ancho con
+    densidad de tinta > 50% del bbox. Si es casi sólido (>= 90%) se relaja el
+    ancho mínimo: recupera filetes reales troceados en segmentos cortos (p. ej.
+    el de la nota al pie de p8)."""
+    if h < 2 or h > 0.02 * img_h:
+        return False
+    fill = area / max(1, w * h)
+    if fill <= 0.5:
+        return False
+    min_w = 0.02 * img_w if fill >= 0.9 else 0.05 * img_w
+    return w >= min_w
+
+
+def _overlaps_line(bbox: tuple[float, float, float, float], lines: list[Line]) -> bool:
+    """Exclusión por SOLAPE real con el bbox de una línea de texto (no solo por
+    centro): un componente que cae dentro de una línea es texto (serifs de las
+    letras, R10), no un filete."""
+    x0, y0, x1, y1 = bbox
+    w = max(1.0, x1 - x0)
+    h = max(1.0, y1 - y0)
+    for e in lines:
+        iw = min(x1, e.bbox[2]) - max(x0, e.bbox[0])
+        ih = min(y1, e.bbox[3]) - max(y0, e.bbox[1])
+        if iw > 0.3 * w and ih > 0.5 * h:
+            return True
+    return False
+
+
 def detect_rules(binary: np.ndarray, img_w: int, img_h: int, existing: list[Line]) -> list[Line]:
     """Detecta filetes horizontales por morfología (líneas finas y anchas de tinta)
-    aunque el OCR no haya producido ninguna palabra para ellos."""
+    aunque el OCR no haya producido ninguna palabra para ellos. A prueba de
+    serifs: densidad > 50% del bbox + exclusión por solape con las líneas de
+    texto + ancho mínimo relajado para componentes casi sólidos."""
     import cv2
 
     kw = max(15, img_w // 50)
@@ -282,15 +313,10 @@ def detect_rules(binary: np.ndarray, img_w: int, img_h: int, existing: list[Line
     rules: list[Line] = []
     for k in range(1, n):
         x, y, w, h, area = stats[k]
-        if w < 0.05 * img_w or h > 0.02 * img_h or h < 2:
-            continue
-        if area < 0.0002 * img_w * img_h:
-            continue
-        if area / max(1, w * h) < 0.7:
+        if not _is_rule_component(w, h, area, img_w, img_h):
             continue
         bbox = (float(x), float(y), float(x + w), float(y + h))
-        cx, cy = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2
-        if any(e.bbox[0] <= cx <= e.bbox[2] and e.bbox[1] <= cy <= e.bbox[3] for e in existing):
+        if _overlaps_line(bbox, existing):
             continue
         rules.append(Line(words=[], bbox=bbox, kind="rule"))
     return rules
