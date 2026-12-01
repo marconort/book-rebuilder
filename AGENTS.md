@@ -195,10 +195,24 @@ p3/p4/p5/p7 con 66-76 % de tokens por soldadura):
   `ocr_from_pdf_layer` redondea las coordenadas a int. Se aplica también en la pre-pasada del
   modelo del documento. Con capa reutilizada, `_refine_line` nunca la maquilla (conf 100).
 - **Calibración global de ancho del cuerpo** (post-prueba9, margen derecho): un ÚNICO escalar por
-  página (`_calibrate_body_width`, mediana de ancho original/renderizado en líneas de cuerpo con
+  página (`_calibrate_body_width`, mediana de ancho original/renderizado en líneas de **body** con
   >= 4 palabras, clamp [0,90, 1,12]) para que las líneas completas terminen en el borde derecho
   original aunque la fuente digital difiera en ancho de la del escaneo, SIN ruido de tamaño
   línea a línea.
+- **Motor OCR `ocrmypdf`** (`--engine ocrmypdf`, post-prueba10): la imagen se envuelve en un PDF de
+  una página a 300 dpi, se ejecuta `ocrmypdf` (su preprocesado: deskew/limpieza/umbralado) y se
+  extrae la capa invisible resultante con coordenadas vía `ocr_from_pdf_layer` (pt→px a 300 dpi).
+  `psm` se pasa con `--tesseract-args` si la versión lo admite (reintento sin él). Sin binario,
+  error claro. Motores disponibles: `auto` (tesseract si está, si no rapidocr), `tesseract`,
+  `rapidocr`, `ocrmypdf`.
+- **Cabeceras limpias con plantilla cruda** (post-prueba10: '20 ~=La doctrina del shock'): `_shape`
+  usa `[^\W_]+` (la basura tipo '~—_—' ya no rompe la comparación) y el modelo guarda la plantilla
+  cruda más votada por paridad; una cabecera con veredicto ok/fix_number se reconstruye desde esa
+  plantilla limpia con el número esperado (índice + offset).
+- **Notas a pie con tamaño propio** (post-prueba10): `_classify` las detecta también por marcador
+  (`* † ‡ 1. 2)` aunque la altura de caja sea igual a la del cuerpo — las capas de ocrmypdf tienen
+  alturas uniformes; `_place_line` les asigna su propio tamaño (clamp [50 %, 100 %] del cuerpo) en
+  vez del cuantizado del cuerpo.
 
 Rama `vibe/bookrebuilder-fase2-fe9118`, PR #1 (borrador) en github.com/marconort/book-rebuilder.
 Base: `7da8947` (soporte entrada ocrmypdf). Tras la auditoría externa (rama
