@@ -227,11 +227,12 @@ def test_detect_rules_text_serifs_not_rules():
     assert rules == [], f"serifs del texto no deben ser filetes: {rules}"
 
 
-def test_italic_is_line_level_only():
-    """Paso 3 (PR #2): el slant por palabra está invertido en escaneos reales,
-    así que NO hay cursiva por palabra. Una línea recta con una palabra sesgada
-    en medio queda recta (limitación conocida: cursiva incrustada -> redonda);
-    una línea cursiva entera queda cursiva en todas sus palabras."""
+def test_italic_line_level_and_inline_word_level():
+    """Cursiva a nivel de línea (proyección) Y por palabra incrustada (D10, con la
+    misma proyección; el slant de borde izquierdo por palabra estaba invertido y se
+    retiró en el paso 3, pero la proyección por palabra separa bien: medido 0,20 en
+    la palabra cursiva y 0,00 en las rectas). Una línea cursiva entera queda cursiva
+    en todas sus palabras."""
     import numpy as np
 
     h, w = 800, 600
@@ -254,7 +255,16 @@ def test_italic_is_line_level_only():
     flags = {ln.text: (ln.italic, [wd.italic for wd in ln.words]) for b in layout.blocks for ln in b.lines}
     ln_a = next(v for k, v in flags.items() if "recta" in k)
     ln_b = next(v for k, v in flags.items() if "cursiva" in k)
-    assert ln_a[0] is False and not any(ln_a[1]), "cursiva incrustada queda redonda (limitación documentada)"
+    assert ln_a[0] is False, "línea recta no se marca entera"
+    flags_a = dict(
+        zip(
+            [wd.text for ln in layout.blocks for ln in ln.lines if "recta" in ln.text for wd in ln.words],
+            ln_a[1],
+            strict=True,
+        )
+    )
+    assert flags_a.get("incrustada") is True, "palabra cursiva incrustada detectada por palabra"
+    assert flags_a.get("recta") is False
     assert ln_b[0] is True and all(ln_b[1]), "línea cursiva entera: todas sus palabras en cursiva"
 
 
@@ -386,3 +396,33 @@ def test_proj_slant_upright_with_accents_is_not_italic():
     t_cursiva = _line_slant(binary, (int(70 * s), int(128 * s), int(520 * s), int(146 * s)))
     assert t_recta is not None and t_recta < 0.10, f"recta con acentos: {t_recta}"
     assert t_cursiva is not None and t_cursiva >= 0.15, f"cursiva real: {t_cursiva}"
+
+
+def test_word_level_italic_detected_in_upright_line():
+    """D10: cursiva incrustada en línea recta ('geographisch-statistische' en una
+    nota al pie). La proyección por palabra la detecta (medido: 0,20) mientras el
+    resto de palabras rectas miden 0,00."""
+    import pymupdf
+
+    from bookrebuilder.core.layout import group_lines, mark_italic
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((72, 100), "le titre ", fontname="tiro", fontsize=11)
+    x = 72 + pymupdf.Font(fontname="tiro").text_length("le titre ", fontsize=11)
+    page.insert_text((x, 100), "geographisch-statistische", fontname="tiit", fontsize=11)
+    x += pymupdf.Font(fontname="tiit").text_length("geographisch-statistische", fontsize=11)
+    page.insert_text((x, 100), " et la suite du texte", fontname="tiro", fontsize=11)
+    pix = page.get_pixmap(dpi=300, colorspace=pymupdf.csGRAY)
+    arr = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width)
+    binary = (arr < 128).astype(np.uint8) * 255
+    s = 300 / 72
+    words = [
+        RawWord(text=w[4], x0=int(w[0] * s), y0=int(w[1] * s), x1=int(w[2] * s), y1=int(w[3] * s), conf=100.0)
+        for w in page.get_text("words")
+    ]
+    lines = group_lines(words)
+    mark_italic(lines, binary)
+    flags = {w.text: w.italic for ln in lines for w in ln.words}
+    assert flags.get("geographisch-statistische") is True
+    assert flags.get("le") is False and flags.get("suite") is False and flags.get("texte") is False

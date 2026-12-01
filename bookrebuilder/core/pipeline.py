@@ -28,7 +28,7 @@ from .image_clean import clean_image
 from .layout import _PAGE_NUMBER_RE, _bbox_of, _estimate_baseline, build_layout, group_lines, is_suspicious_word
 from .model import Block, FigureRegion, Line, OcrPage, PageLayout, PageResult, RawWord, Report
 from .ocr import get_engine
-from .pdf_analyzer import analyze_document, ocr_from_pdf_layer
+from .pdf_analyzer import analyze_document, layer_quality, ocr_from_pdf_layer
 from .quality import evaluate_page
 from .rebuild import FontCache, _in_fallback, insert_fallback_image, new_output_page, rebuild_page
 from .renderer import PageImage, render_page
@@ -60,6 +60,8 @@ def _layer_ocr_for(src, index: int, info, work: PageImage, cfg: JobConfig):
     min_words = 10 if cfg.reuse_ocr_layer == "always" else _LAYER_MIN_WORDS_AUTO
     if len(layer.words) < min_words:
         return None
+    if layer_quality(layer.words) < cfg.ocr_layer_min_quality:
+        return None  # capa deficiente: se re-OCRea la imagen con el motor elegido
     return layer
 
 

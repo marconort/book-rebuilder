@@ -108,6 +108,7 @@ class JobConfig:
     preview: bool = False
     preview_pages: int = 5
     reuse_ocr_layer: str = "auto"
+    ocr_layer_min_quality: float = 0.80
     extra_font_dirs: tuple[Path, ...] = ()
     overwrite: bool = False
     keep_temp: bool = False

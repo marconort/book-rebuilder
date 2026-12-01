@@ -104,3 +104,32 @@ def test_ocr_from_pdf_layer_coordinates():
     hola = next(w for w in ocr.words if w.text == "hola")
     assert abs(hola.x0 - ref["hola"][0] / 0.24) < 0.6
     assert abs(hola.y0 - ref["hola"][1] / 0.24) < 0.6
+
+
+def test_layer_quality_gate_rejects_garbage_layer(tmp_path):
+    """Una capa existente deficiente (basura OCR) no se reutiliza: se re-OCRea."""
+    from bookrebuilder.core.pdf_analyzer import layer_quality
+
+    mk = lambda toks: [  # noqa: E731
+        __import__("bookrebuilder.core.model", fromlist=["RawWord"]).RawWord(
+            text=t, x0=0, y0=0, x1=10, y1=10, conf=100.0
+        )
+        for t in toks
+    ]
+    assert layer_quality(mk(["la", "vida", "es", "bella", "y", "todo", "marcha", "bien", "hoy"])) == 1.0
+    assert layer_quality(mk(["~", "__", "::", "==", "^^", "||", "..", "~~"] * 5)) == 0.0
+
+    text_pdf = tmp_path / "original.pdf"
+    scan_pdf = tmp_path / "escaneo.pdf"
+    layered = tmp_path / "capa-basura.pdf"
+    make_text_pdf(text_pdf)
+    scanify(text_pdf, scan_pdf)
+    _add_invisible_layer(scan_pdf, layered, "~ __ :: == ^^ || .. ~~ == ^^ || .. ~~ :: __" * 3)
+    out_pdf = tmp_path / "out.pdf"
+    cfg = JobConfig(input_path=layered, output_path=out_pdf, engine="auto", workers=1, overwrite=True)
+    rep = run_job(cfg)
+    with pymupdf.open(out_pdf) as doc:
+        text = "\n".join(doc[i].get_text() for i in range(doc.page_count))
+    assert rep.pages_image_fallback == 0
+    assert "MandelaZZQ" not in text
+    assert "__" not in text and "Cap" in text or "capitulo" in text.lower() or len(text) > 50

@@ -34,6 +34,10 @@ _BOLD_MIN_H_FRAC = 0.6
 _TITLE_RATIO = 1.35
 _ITALIC_THETA_MIN = 0.15  # ~8,5 grados de sesgo hacia la derecha (cursiva real ~0,2-0,3)
 _ITALIC_THETA_REL = 0.10
+_ITALIC_WORD_THETA = 0.10  # cursiva incrustada en línea recta (D10): rectas miden 0,0, cursivas 0,05-0,20
+_ITALIC_WORD_REL = 0.05
+_ITALIC_WORD_MIN_H = 8
+_ITALIC_WORD_MIN_LEN = 3
 _ITALIC_MIN_WORD_H = 5
 FOOTNOTE_ZONE_FRAC = 0.80
 _FOOTNOTE_SIZE_RATIO = 0.9
@@ -276,6 +280,19 @@ def mark_italic(lines: list[Line], binary: np.ndarray | None) -> None:
         ln.italic = True
         for w in ln.words:
             w.italic = True
+    # cursiva incrustada en línea recta (D10): por palabra con la MISMA proyección,
+    # umbral relativo al de la línea (medido en vidal: palabra cursiva 0,20, resto 0,00)
+    for ln in lines:
+        if ln.italic:
+            continue
+        line_theta = line_thetas.get(id(ln)) or 0.0
+        word_thr = max(_ITALIC_WORD_THETA, line_theta + _ITALIC_WORD_REL)
+        for w in ln.words:
+            if len(w.text.strip()) < _ITALIC_WORD_MIN_LEN or w.h < _ITALIC_WORD_MIN_H:
+                continue
+            wt = _line_slant(binary, (w.x0, w.y0, w.x1, w.y1))
+            if wt is not None and wt >= word_thr:
+                w.italic = True
 
 
 def mark_rules(lines: list[Line], body_font_px: float) -> None:

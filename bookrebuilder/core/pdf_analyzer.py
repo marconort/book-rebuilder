@@ -7,6 +7,8 @@ páginas (casi) vacías.
 
 from __future__ import annotations
 
+import re
+
 import pymupdf
 
 from .model import OcrPage, PageInfo, RawWord
@@ -133,3 +135,14 @@ def ocr_from_pdf_layer(page: pymupdf.Page, work) -> OcrPage | None:
     if len(words) < 10:
         return None
     return OcrPage(words=words, img_w=work.w, img_h=work.h, engine="pdf-layer")
+
+
+def layer_quality(words) -> float:
+    """Calidad estimada de una capa OCR existente (0..1): fracción de tokens con
+    al menos un carácter alfanumérico y longitud >= 2 (o dígitos). Una capa
+    basura ('~ __ ::' ...) puntúa bajo y se descarta para re-OCRear la imagen."""
+    toks = [w.text.strip() for w in words if w.text.strip()]
+    if not toks:
+        return 0.0
+    good = sum(1 for t in toks if re.search(r"[^\W_]", t) and (len(t) >= 2 or t.isdigit() or t.isalpha()))
+    return good / len(toks)

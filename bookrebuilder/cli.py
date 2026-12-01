@@ -76,7 +76,14 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("auto", "always", "never"),
         default="auto",
         help="Reutilizar la capa OCR invisible existente (p. ej. ocrmypdf) en vez de re-OCRear "
-        "la imagen: auto = reutiliza si la capa tiene >= 30 palabras (defecto)",
+        "la imagen: auto = reutiliza si la capa tiene >= 30 palabras y calidad >= --ocr-layer-min-quality (defecto)",
+    )
+    p.add_argument(
+        "--ocr-layer-min-quality",
+        type=float,
+        default=0.80,
+        help="Calidad mínima (0..1) de una capa OCR existente para reutilizarla; si es menor, "
+        "se re-OCRea la imagen con el motor elegido (defecto: 0.80)",
     )
     p.add_argument("--preview", action="store_true", help="Genera vista previa comparativa (PNG lado a lado)")
     p.add_argument("--preview-pages", type=int, default=5, help="Cuántas páginas incluir en la vista previa")
@@ -201,6 +208,7 @@ def _job_from_args(args: argparse.Namespace, input_path: Path, output_path: Path
         preview=args.preview,
         preview_pages=args.preview_pages,
         reuse_ocr_layer=args.reuse_ocr_layer,
+        ocr_layer_min_quality=args.ocr_layer_min_quality,
         workers=args.workers,
         overwrite=args.overwrite,
         keep_temp=args.keep_temp,
