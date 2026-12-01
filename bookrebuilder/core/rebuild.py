@@ -231,11 +231,16 @@ def _place_block_reflow(
     img: PageImage,
     block: Block,
     cache: FontCache,
-) -> None:
-    """Repliegue de secours: el texto del bloque se envuelve dentro de su rectángulo."""
+) -> bool:
+    """Repliegue de secours: el texto del bloque se envuelve dentro de su rectángulo.
+
+    Devuelve False si insert_textbox no consiguió dibujar nada (retorno < 0:
+    la simulación de _wrap_height no coincide con el ajuste real del motor y el
+    texto no cabe): se reintenta reduciendo el tamaño; si aun así no cabe, el
+    llamador debe colocar las líneas una a una."""
     text = " ".join(ln.text for ln in block.lines)
     if not text.strip():
-        return
+        return True
     fontset = cache.fontset
     file = fontset.file_for(bold=block.bold)
     font, alias, fontfile = cache.entry(file, block.bold, False)
@@ -248,16 +253,27 @@ def _place_block_reflow(
     leading = float(np.median(gaps)) if gaps else med_h * 1.45
     lineheight = _clamp(leading / med_h, 1.1, 1.7)
     fs = _fit_block_font(font, text, rect.width, rect.height, lineheight)
-    page.insert_textbox(
-        rect,
-        text,
-        fontname=alias,
-        fontfile=fontfile,
-        fontsize=fs,
-        align=pymupdf.TEXT_ALIGN_JUSTIFY if len(block.lines) > 1 else pymupdf.TEXT_ALIGN_LEFT,
-        lineheight=lineheight,
-        color=(0, 0, 0),
+    align = pymupdf.TEXT_ALIGN_JUSTIFY if len(block.lines) > 1 else pymupdf.TEXT_ALIGN_LEFT
+    rc = page.insert_textbox(
+        rect, text, fontname=alias, fontfile=fontfile, fontsize=fs, align=align, lineheight=lineheight, color=(0, 0, 0)
     )
+    if rc >= 0:
+        return True
+    for _ in range(12):
+        fs = max(_MIN_FS, fs * 0.85)
+        rc = page.insert_textbox(
+            rect,
+            text,
+            fontname=alias,
+            fontfile=fontfile,
+            fontsize=fs,
+            align=align,
+            lineheight=lineheight,
+            color=(0, 0, 0),
+        )
+        if rc >= 0:
+            return True
+    return False
 
 
 def _line_has_broken_geometry(line: Line) -> bool:
@@ -420,7 +436,18 @@ def rebuild_page(
             continue
         reflow = cfg.placement == "block" or any(_line_has_broken_geometry(ln) for ln in block.lines)
         if reflow:
-            _place_block_reflow(page, img, block, cache)
+            if not _place_block_reflow(page, img, block, cache):
+                for line in block.lines:
+                    if line.kind != "rule" and not _in_fallback(line, fallback_regions):
+                        _place_line(
+                            page,
+                            img,
+                            line,
+                            cache,
+                            cfg.placement,
+                            body_fs_pt=body_fs_pt,
+                            justify_right_px=justify_right_px,
+                        )
             n_lines += len(block.lines)
         else:
             for line in block.lines:
