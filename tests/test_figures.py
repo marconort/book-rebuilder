@@ -65,3 +65,41 @@ def test_looks_like_text_bands():
     solid = np.zeros((200, 300), np.uint8)
     cv2.circle(solid, (150, 100), 80, 255, -1)
     assert not _looks_like_text(solid)
+
+
+def test_no_fake_rules_on_text_only_page():
+    import tempfile
+    from pathlib import Path
+
+    import pymupdf
+    from conftest import make_text_pdf, scanify
+
+    from bookrebuilder.core.config import JobConfig
+    from bookrebuilder.core.pipeline import run_job
+
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        pages = [
+            [(f"Linea de texto numero {i} sin ningun filete ni barra", 72, 100 + i * 24, 11, False)] for i in range(15)
+        ]
+        make_text_pdf(td / "t.pdf", pages)
+        scanify(td / "t.pdf", td / "s.pdf")
+        cfg = JobConfig(input_path=td / "s.pdf", output_path=td / "o.pdf", engine="auto", overwrite=True)
+        rep = run_job(cfg)
+        assert rep.pages_rebuilt == 1
+        with pymupdf.open(td / "o.pdf") as dst:
+            assert len(dst[0].get_drawings()) == 0, "filetes falsos pintados en página de solo texto (R10)"
+
+
+def test_real_rule_detected():
+    import cv2
+    import numpy as np
+
+    from bookrebuilder.core.layout import detect_rules
+
+    binary = np.zeros((1400, 1000), np.uint8)
+    cv2.rectangle(binary, (100, 700), (700, 704), 255, -1)
+    cv2.putText(binary, "texto normal arriba", (100, 650), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 255, 2)
+    rules = detect_rules(binary, 1000, 1400, [])
+    assert len(rules) == 1
+    assert rules[0].kind == "rule"

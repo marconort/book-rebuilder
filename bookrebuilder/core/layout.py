@@ -251,13 +251,16 @@ def mark_italic(lines: list[Line], binary: np.ndarray | None) -> None:
 
 
 def mark_rules(lines: list[Line], body_font_px: float) -> None:
-    """Detecta filetes horizontales finos que el OCR devolvió como texto."""
+    """Detecta filetes horizontales que el OCR devolvió como TEXTO de guiones.
+
+    La detección geométrica sobre líneas con texto real queda deliberadamente
+    desactivada: una línea de texto delgada y ancha no es un filete (causó las
+    barras negras falsas R10). Los filetes sin texto los detecta detect_rules().
+    """
     for ln in lines:
         if ln.kind == "rule":
             continue
-        w = ln.bbox[2] - ln.bbox[0]
-        h = ln.bbox[3] - ln.bbox[1]
-        if _is_rule_text(ln.text) or (body_font_px > 0 and h < 0.35 * body_font_px and w > 5 * max(1.0, h)):
+        if _is_rule_text(ln.text):
             ln.kind = "rule"
 
 
@@ -273,9 +276,11 @@ def detect_rules(binary: np.ndarray, img_w: int, img_h: int, existing: list[Line
     rules: list[Line] = []
     for k in range(1, n):
         x, y, w, h, area = stats[k]
-        if w < 0.03 * img_w or h > 0.03 * img_h or h < 2:
+        if w < 0.05 * img_w or h > 0.02 * img_h or h < 2:
             continue
         if area < 0.0002 * img_w * img_h:
+            continue
+        if area / max(1, w * h) < 0.7:
             continue
         bbox = (float(x), float(y), float(x + w), float(y + h))
         cx, cy = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2
@@ -345,7 +350,8 @@ def build_layout(ocr: OcrPage, binary: np.ndarray | None = None, min_conf: float
     mark_rules(lines, body_font_px)
     mark_italic(lines, binary)
     for ln in lines:
-        ln.kind = _classify(ln, ocr.img_h, body_font_px)
+        if ln.kind != "rule":
+            ln.kind = _classify(ln, ocr.img_h, body_font_px)
         low_ratio = sum(1 for w in ln.words if w.low_conf) / max(1, len(ln.words))
         ln.needs_refine = ln.kind in ("header", "footer", "page_number", "footnote") or low_ratio > 0.3
     text_rules = [ln for ln in lines if ln.kind == "rule"]
