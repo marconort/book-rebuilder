@@ -22,6 +22,14 @@ import pymupdf
 from .config import JobConfig
 from .figures import detect_figures
 from .fonts import resolve_font_set
+from .headers import (
+    HEADER_STRIP_FRAC,
+    HEADER_ZONE_FRAC,
+    MAX_SAMPLES,
+    MIN_SAMPLES,
+    apply_header_model,
+    build_header_model,
+)
 from .image_clean import clean_image
 from .layout import _PAGE_NUMBER_RE, _bbox_of, _estimate_baseline, build_layout, is_suspicious_word
 from .model import FigureRegion, Line, OcrPage, PageResult, RawWord, Report
@@ -108,6 +116,54 @@ def _refine_line(engine, gray, line: Line, language: str, min_conf: float):
     return not line.needs_refine, False
 
 
+def _header_strip_text(src, index: int, cfg: JobConfig, engine) -> str:
+    """OCR barato de la franja superior (y < 12 %) de una página; devuelve el texto
+    de la zona de cabecera (centro y < 7 % de la altura), o "" si falla."""
+    img = render_page(src, index, dpi=cfg.dpi)
+    cleaned = clean_image(img.img)
+    h, w = cleaned.gray.shape
+    strip_h = max(1, int(HEADER_STRIP_FRAC * h))
+    strip = cleaned.gray[:strip_h]
+    scale = max(1.0, cfg.ocr_dpi / img.dpi) if img.dpi > 0 else 1.0
+    if scale > 1.0:
+        strip = cv2.resize(strip, (int(w * scale), int(strip_h * scale)), interpolation=cv2.INTER_CUBIC)
+    try:
+        res = engine.run(strip, cfg.language, psm=6)
+    except Exception:
+        return ""
+    limit = HEADER_ZONE_FRAC * h * scale
+    words = [wd for wd in res.words if wd.text.strip() and (wd.y0 + wd.y1) / 2 < limit]
+    words.sort(key=lambda wd: (wd.y0, wd.x0))
+    return " ".join(wd.text for wd in words)
+
+
+def _sample_header_model(pool, src, infos, selected, cfg: JobConfig, engine):
+    """Pre-pasada: OCR de la franja superior de hasta MAX_SAMPLES páginas elegidas
+    uniformemente y voto de plantilla por paridad. None si no hay quórum."""
+    candidates = [
+        p - 1
+        for p in sorted(selected)
+        if 1 <= p <= len(infos) and not infos[p - 1].has_digital_text and not infos[p - 1].is_blank
+    ]
+    if len(candidates) < MIN_SAMPLES:
+        return None
+    if len(candidates) > MAX_SAMPLES:
+        step = len(candidates) / MAX_SAMPLES
+        sample = sorted({candidates[int(k * step)] for k in range(MAX_SAMPLES)})
+    else:
+        sample = candidates
+    futures = {pool.submit(_header_strip_text, src, i, cfg, engine): i for i in sample}
+    samples: list[tuple[int, str]] = []
+    for fut, i in futures.items():
+        try:
+            txt = fut.result()
+        except Exception:
+            txt = ""
+        if txt.strip():
+            samples.append((i, txt))
+    return build_header_model(samples)
+
+
 def run_job(cfg: JobConfig, progress_cb=None) -> Report:
     """Ejecuta un trabajo de reconstrucción completo y devuelve el informe."""
     t0 = time.monotonic()
@@ -142,6 +198,7 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
         workers = max(1, cfg.workers)
         with ThreadPoolExecutor(max_workers=workers) as pool:
             pending: dict[int, tuple] = {}
+            header_model = _sample_header_model(pool, src, infos, selected, cfg, engine)
 
             def submit(index: int) -> None:
                 """Renderiza y limpia a resolución nativa (barato) y lanza el OCR
@@ -231,6 +288,9 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                                 not ok and _mean_conf([w for w in line.words if not w.low_conf]) < cfg.min_word_conf
                             ):
                                 fallback_regions.append(line.bbox)
+                header_notes: list[str] = []
+                if header_model is not None:
+                    header_notes = apply_header_model(layout, index, header_model, fallback_regions)
                 if cfg.keep_figures:
                     if scale > 1.0:
                         ocr_native = OcrPage(
@@ -277,9 +337,10 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                         out, src[index], img, layout, figures, cache, cfg, ocr, fallback_regions=fallback_regions
                     )
                     res.notes.extend(notes)
+                    res.notes.extend(header_notes)
                     if fallback_regions:
                         res.notes.append(
-                            f"{len(fallback_regions)} región(es) conservada(s) como imagen por baja confianza"
+                            f"{len(fallback_regions)} región(es) conservada(s) como imagen por baja confianza o cabecera dudosa"
                         )
                 else:
                     page = new_output_page(out, src[index])
@@ -289,7 +350,7 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                         action="image_fallback",
                         words=len(ocr.words),
                         mean_conf=ocr.mean_conf,
-                        notes=notes,
+                        notes=notes + header_notes,
                     )
                 if w_info.has_ocr_layer:
                     res.notes.append("tenía capa OCR invisible (p. ej. ocrmypdf): reconstruida como texto vectorial")

@@ -135,7 +135,7 @@ entre ellos para que el texto siga siendo buscable.
   apalancas: `-j` (workers = núcleos), `--ocr-dpi`, limpieza/figuras a resolución nativa.
   No reescribir en Rust salvo un módulo puntual vía PyO3 si el perfil lo demuestra.
 
-## 10. Estado actual (última actualización: pasos 0-3 de la segunda auditoría, PR #2 §5-8)
+## 10. Estado actual (última actualización: pasos 0-4 de la segunda auditoría, PR #2 §5-8)
 
 Pasos 0-3 aplicados sobre la segunda auditoría (PR #2, `EVALUACION_EXTERNA.md` §5-8 + Apéndice B),
 un commit por paso con suite verde: Paso 0 fixture `tests/verificar_salida.py` (Apéndice B v2
@@ -145,7 +145,11 @@ propio OCR >= 80 %; si no -> `image_fallback` + REVISAR); Paso 2 `detect_rules` 
 (relleno > 50 % del bbox, exclusión por SOLAPE real con bboxes de línea, ancho mínimo relajado a
 2 % para componentes casi sólidos >= 90 %); Paso 3 cursiva SOLO por línea (`_line_slant` de toda la
 línea vs mediana de página), eliminado todo residuo de slant por palabra (invertido empíricamente).
-Limitación conocida: cursivas incrustadas en párrafo recto quedan como redonda.
+Limitación conocida: cursivas incrustadas en párrafo recto quedan como redonda; Paso 4 plantillas
+de cabecera por paridad (`core/headers.py`): pre-pasada OCR de la franja superior (y<12 %) de hasta
+8 páginas, voto mayoritario por paridad (dígitos->n), offset = mediana(nº cabecera - índice);
+cabecera que no casa -> región a imagen; forma ok pero número mal -> corregido a índice+offset;
+nº de página == índice+offset comprobado.
 
 Rama `vibe/bookrebuilder-fase2-fe9118`, PR #1 (borrador) en github.com/marconort/book-rebuilder.
 Base: `7da8947` (soporte entrada ocrmypdf). Tras la auditoría externa (rama
