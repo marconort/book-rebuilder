@@ -27,7 +27,7 @@ def _plain_page_binary(n_lines=20, n_words=8):
     for li in range(n_lines):
         x = 100
         for wi in range(n_words):
-            text = f"palabra{li}{wi}"
+            text = f"palabra{li}{wi}" if wi % 3 else ["de", "el", "y", "en", "a"][wi % 5]
             cv2.putText(binary, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.9, 255, 2)
             tw = int(cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.9, 2)[0][0])
             words.append(RawWord(text=text, x0=x, y0=y - 30, x1=x + tw, y1=y + 8, conf=95))

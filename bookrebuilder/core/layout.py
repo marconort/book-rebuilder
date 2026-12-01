@@ -31,8 +31,9 @@ _TITLE_RATIO = 1.35
 _ITALIC_SLOPE_MIN = 0.10
 _ITALIC_SLOPE_REL = 0.06
 _ITALIC_MIN_WORD_H = 5
-_ITALIC_WORD_DELTA = 0.20
-_ITALIC_WORD_ABS = 0.18
+_ITALIC_WORD_DELTA = 0.25
+_ITALIC_WORD_ABS = 0.22
+_ITALIC_WORD_MIN_LEN = 5
 _FOOTNOTE_Y = 0.80
 _FOOTNOTE_SIZE_RATIO = 0.9
 _LOW_CONF_FLOOR = 5.0
@@ -185,7 +186,10 @@ def mark_bold(lines: list[Line], binary: np.ndarray | None, body_font_px: float 
             ):
                 w.bold = True
         n_bold = sum(1 for w in ln.words if w.bold)
-        ln.bold = n_bold > len(ln.words) / 2
+        if n_bold > len(ln.words) / 2:
+            ln.bold = True
+            for w in ln.words:
+                w.bold = True
 
 
 def _word_slant(binary: np.ndarray, bbox) -> float | None:
@@ -238,16 +242,18 @@ def mark_italic(lines: list[Line], binary: np.ndarray | None) -> None:
         if ls is not None and ls < line_threshold:
             ln.italic = True
         for w in ln.words:
-            if w.h < _ITALIC_MIN_WORD_H:
+            if w.h < _ITALIC_MIN_WORD_H or len(w.text.strip()) < _ITALIC_WORD_MIN_LEN:
                 continue
             ws = _word_slant(binary, (w.x0, w.y0, w.x1, w.y1))
             if ws is None or ls is None:
                 continue
             if ws < ls - _ITALIC_WORD_DELTA and ws < -_ITALIC_WORD_ABS:
                 w.italic = True
-        if not ln.italic:
-            n_it = sum(1 for w in ln.words if w.italic)
-            ln.italic = len(ln.words) > 0 and n_it > len(ln.words) / 2
+        n_it = sum(1 for w in ln.words if w.italic)
+        if n_it > len(ln.words) / 2:
+            ln.italic = True
+            for w in ln.words:
+                w.italic = True
 
 
 def mark_rules(lines: list[Line], body_font_px: float) -> None:

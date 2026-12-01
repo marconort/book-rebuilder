@@ -84,12 +84,12 @@ def _line_font_size(font: pymupdf.Font, text: str, target_w_pt: float, fs0: floa
 _BODY_KINDS = ("body", "footnote", "header", "footer", "page_number")
 
 
-def _line_spans(words, line_bold: bool, line_italic: bool):
+def _line_spans(words):
     """Parte la línea en tramos consecutivos con el mismo estilo (bold, italic),
-    usando los flags por palabra (con respaldo en los de la línea)."""
+    usando los flags por palabra (el estilo de línea ya se propagó a las palabras)."""
     spans = []
     for w in words:
-        style = (w.bold or line_bold, w.italic or line_italic)
+        style = (w.bold, w.italic)
         if spans and spans[-1][0] == style:
             spans[-1][1].append(w)
         else:
@@ -128,7 +128,7 @@ def _place_line(
                 else pymupdf.Font(fontname=base14_name())
             )
             fs = _line_font_size(font0, line.text, (line.bbox[2] - line.bbox[0]) * img.sx, fs)
-    for span_idx, ((bold, italic), span_words) in enumerate(_line_spans(words, line.bold, line.italic)):
+    for span_idx, ((bold, italic), span_words) in enumerate(_line_spans(words)):
         file = fontset.file_for(bold=bold, italic=italic)
         font, alias, fontfile = cache.entry(file, bold, italic)
         if placement == "word":
