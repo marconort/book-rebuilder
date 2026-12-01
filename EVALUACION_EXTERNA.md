@@ -2,7 +2,7 @@
 
 **Repositorio:** `marconort/book-rebuilder`, PR #1 (`vibe/bookrebuilder-fase2-fe9118`)
 **Código incluido:** commit `9d4ce81` (última cabeza del PR al cierre de este informe; incluye el fix R1/R2 aún NO evaluado)
-**Fecha de la evaluación:** sesión de evaluación independiente sobre PDFs reales (extracto de *La doctrina del shock*, Naomi Klein, ed. Paidós, "Agradecimientos", 8 páginas)
+**Evaluaciones:** tres rondas sobre el mismo extracto de *La doctrina del shock*, Naomi Klein, ed. Paidós ("Agradecimientos", 8 páginas): intento 1 (commit base del PR), intento 2 (commit `9383900`) e intento 3 (commit `9d4ce81`, código incluido aquí)
 
 > **Propósito de este documento.** El programa se evaluó dos veces sobre el mismo extracto. Tras aplicar los fixes de la primera evaluación, **el resultado empeoró de forma neta**. Este documento entrega al auditor (humano u otra IA): (1) la metodología reproducible, (2) las métricas medidas en ambos intentos, (3) la atribución de cada defecto al código exacto que lo produce, y (4) el código completo del programa. El objetivo es un diagnóstico independiente de **por qué cada ronda de fixes empeora el resultado**, antes de seguir iterando a ciegas.
 
@@ -10,17 +10,17 @@
 
 ## 0. Resumen ejecutivo
 
-| | Intento 1 | Intento 2 (tras fixes D1–D13) |
+| | Intento 1 | Intento 2 (tras fixes D1–D13) | Intento 3 (commit 9d4ce81) |
 |---|---|---|
-| Colocación geométrica (dy mediana línea) | 0,64 pt | 0,75 pt — **el motor de colocación funciona y no es el problema** |
-| Tamaño de fuente del cuerpo | ruido 17,4–19,8 pt | cuantizado ~18,6 pt (**fix D9 OK**) |
-| Texto buscable | 3.159 palabras correctas | **721 tokens soldados sin espacios → NO buscable** |
-| Falsos estilos en texto plano | ~0 | **1.205 palabras de 3.179 (37,9 %) en negrita/cursiva falsa** |
-| Encabezados correctos | 4/8 | 5/8 (p3 `1/`, p6 `20 — Ladoctrina del shock`, p5/p7 fusionados) |
-| Nota al pie p8 | CER ~13 %, sin filete, orden roto | texto algo mejor, **sin filete, orden roto** |
-| Tamaño de archivo | 1,01 MB | 1,58 MB (+56 %) |
+| Colocación geométrica (dy mediana línea) | 0,64 pt | 0,75 pt | 0,71 pt — **el motor de colocación funciona y no es el problema** |
+| Tamaño de fuente del cuerpo | ruido 17,4–19,8 pt | cuantizado ~18,6 pt (**fix D9 OK**) | cuantizado ~18,6–19,1 pt |
+| Texto buscable | 3.159 palabras correctas | **721 tokens soldados sin espacios → NO buscable** | 3.174 palabras correctas (**R2 corregido**) |
+| Falsos estilos en texto plano | ~0 | **1.205 de 3.179 (37,9 %)** | **568 de 3.174 (18,8 %), sobre todo palabras cortas ('de' ×58, 'el' ×23)** |
+| Encabezados correctos | 4/8 | 5/8 (p3 `1/`, p6 `20 — Ladoctrina del shock`, p5/p7 fusionados) | 6/8 (p3 `1/` persiste; p8 pierde 'La doctrina'; p6 resuelto como imagen) |
+| Nota al pie p8 | CER ~13 %, sin filete, orden roto | texto algo mejor, **sin filete, orden roto** | igual (sin filete, orden de extracción roto, `Il: takes a village`) |
+| Tamaño de archivo | 1,01 MB | 1,58 MB (+56 %) | 1,45 MB (+43 %) |
 
-**Diagnóstico central:** las dos regresiones del intento 2 (R1 falsos estilos masivos y R2 palabras soldadas) fueron **causadas por los propios fixes** de D8/D10: bajar la detección de negrita/cursiva a nivel de palabra disparó falsos positivos, y la nueva fragmentación de la línea en spans de estilo dejó de emitir espacios reales entre tramos, rompiendo la capa de texto. Existe un commit posterior (`9d4ce81`, "Fix regresiones R1/R2: estilos por palabra estrictos y espacios reales entre spans") que **aún no ha sido evaluado**: no se ha recibido ningún PDF de resultado tras ese commit.
+**Diagnóstico central:** las dos regresiones del intento 2 (R1 falsos estilos masivos y R2 palabras soldadas) fueron **causadas por los propios fixes** de D8/D10: bajar la detección de negrita/cursiva a nivel de palabra disparó falsos positivos, y la nueva fragmentación de la línea en spans de estilo dejó de emitir espacios reales entre tramos, rompiendo la capa de texto. El commit posterior `9d4ce81` ("Fix regresiones R1/R2") fue evaluado como **intento 3** (sección 5): recupera la capa de texto pero introduce un artefacto nuevo (barras negras fabricadas como falsos filetes) y mantiene los defectos estructurales D2/D5/D6/D7.
 
 ---
 
@@ -94,7 +94,23 @@ Métricas: 2.823 palabras (−11 %); 1.582.160 B (+56 %); 0 fallbacks; 0 dibujos
 - **R8** geometría mediana 3,06 pt (vs 1,33) por fragmentación de líneas en spans.
 - **R9** mecanismo `fallback_regions` implementado pero jamás activado con este libro.
 
-## 4. Pregunta para el auditor
+
+## 5. Tercera evaluación (intentó 3, `naomi-prueba3.pdf`, commit `9d4ce81`)
+
+Métricas: 8/8 páginas exactas; **3.174 palabras** (mejor valor de los tres intentos; 73/88 tokens de diferencia con el intento 1, casi todo ruido OCR intercambiable); 1.450.297 B (+43 % vs intento 1); 4 fuentes incrustadas; geometría: |dy| mediana **0,71 pt**; 1 imagen (fallback del header de p6, correcto visualmente y bien colocado en rect (75,76)-(264,93)).
+
+**Corregido:**
+- **R2 (palabras soldadas): RESUELTO.** No quedan megapalabras; la capa de texto vuelve a ser buscable.
+- **R1 (falsos estilos): mejorado pero NO resuelto.** 568 de 3.174 palabras (18,8 %) siguen con cursiva falsa, casi todas palabras cortas ('de' ×58, 'el' ×23, 'y' ×12, 'en' ×12…): 254 de las 568 tienen ≤4 letras. El detector de slant por palabra sigue disparando en palabras cortas, donde la pendiente del borde izquierdo es puro ruido. Las cursivas reales siguen perdiéndose donde toca (*The Guardian* en p4 y *Guardian* en p5 en redonda) y sobreviviendo donde no ('del shock' en cursiva en el header de p8).
+- **p6 header**: sustituido por imagen (fallback de región) — visualmente correcto. Primer fallback que funciona, aunque pierde el texto seleccionable de esa zona.
+
+**Regresión nueva R10 — filetes fabricados:** 15 barras negras sólidas (rectángulos `draw_rect` con fill negro) dibujadas en 7 páginas **donde el original no tiene nada**: p1 y=200–203 x=271–365; p4 y=88–91 x=104–189 (pegado al header); p6 y=1147–1151 x=65–161 y x=231–382; etc. (verificado a nivel de píxel en los renderizados y contra el original, que no tiene línea alguna en esas posiciones). Causa probable: `mark_rules` acepta como filete cualquier "línea" OCR delgada y ancha (h < 0,35·body y w > 5·h), y el ruido del escaneo produce pseudo-líneas; ahora además se pintan como rectángulo negro macizo en `rebuild_page`. **Ironía medida: filetes falsos donde no hay y el filete real de la nota al pie de p8 sigue ausente (p8 drawings = 0).**
+
+**Persisten:** p3 header `Agradecimientos 1/` ("17"→"1/"); p8 header pierde "La doctrina" ('22' + 'del shock' en cursiva falsa); nota al pie p8 sin filete, orden de extracción entrelazado (`'Hillary' / 'en donde' / 'que hace falta…'`), `Il: takes a village`; `r`→`:` reaparece en palabras nuevas (`organ:zó`); negrita de los headers verso perdida (p2/p4 ahora redondos).
+
+**Lectura:** el patrón se repite por tercera vez — cada fix corrige el defecto apuntado y fabrica uno nuevo porque **no hay banco de pruebas que mida globalmente** (tokens, estilos, nº de dibujos vs original, encabezados vs plantilla). El motor de colocación (dy ~0,7 pt) está listo; el sistema de heurísticas de estilo/filete no puede convergir a base de umbrales ad hoc.
+
+## 6. Pregunta para el auditor
 
 **¿Por qué cada ronda de fixes empeora el resultado?** Hipótesis a validar sobre el código del apéndice:
 
@@ -102,8 +118,9 @@ Métricas: 2.823 palabras (−11 %); 1.582.160 B (+56 %); 0 fallbacks; 0 dibujos
 2. La arquitectura coloca texto por fragmentos (spans/palabras) que preservan la geometría visual pero no garantizan una capa de texto íntegra (espacios, orden, estilos). La reconstrucción debería partir de la LÍNEA OCR completa como unidad de texto, y los estilos ser adornos dentro de ella, nunca causa de partición.
 3. El re-OCR de regiones (`_refine_line`) acepta resultados con criterio débil (`mean_conf >= max(mean_conf_previa, min_conf) OR len(words) > len(prev)`), lo que permite sustituir un header correcto por uno peor (R3/R5).
 4. No hay gating de calidad real de extremo a extremo: `evaluate_page` decide por media de página y el fallback de región casi nunca dispara (R9).
+5. **R10 muestra que las heurísticas se aplican sin contrastar contra el original**: un detector de filetes debería verificar tinta real en la imagen original en ese rectángulo antes de pintar; y los tests no comparan nº de dibujos/objetos del resultado contra el original.
 
-Orden de trabajo recomendado ANTES de cualquier nuevo fix: (1) construir el fixture (original + salida + tests de las secciones 1.3–1.6); (2) hacer verde el caso base (tokens, estilos, encabezados); (3) solo entonces, un fix por defecto con test por defecto. **No seguir iterando sin medir.**
+Orden de trabajo recomendado ANTES de cualquier nuevo fix: (1) construir el fixture (original + salida + tests de las secciones 1.3–1.6); (2) hacer verde el caso base (tokens, estilos, encabezados, nº de dibujos ≤ nº del original); (3) solo entonces, un fix por defecto con test por defecto. **No seguir iterando sin medir.** Tres iteraciones confirman la tendencia: sin fixture, cada ronda corrige a lo que apunta y rompe algo al lado (D-fixes→R1/R2→R10).
 
 ---
 ---
