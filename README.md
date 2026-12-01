@@ -1,5 +1,7 @@
 # BookRebuilder
 
+> Instrucciones del proyecto para sesiones de código: ver [AGENTS.md](AGENTS.md).
+
 Reconstrucción digital de libros escaneados: convierte un PDF cuyas páginas
 son imágenes en un **PDF reconstruido** con texto vectorial real, conservando
 dimensiones, número de páginas y la **geometría original** de cada línea,
