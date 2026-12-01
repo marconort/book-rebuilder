@@ -213,6 +213,15 @@ p3/p4/p5/p7 con 66-76 % de tokens por soldadura):
   (`* † ‡ 1. 2)` aunque la altura de caja sea igual a la del cuerpo — las capas de ocrmypdf tienen
   alturas uniformes; `_place_line` les asigna su propio tamaño (clamp [50 %, 100 %] del cuerpo) en
   vez del cuantizado del cuerpo.
+- **Fix vidal-2** (post-vidal-prueba2): (a) las líneas "llenas" se colocan palabra a palabra
+  **re-justificadas** (`_word_layout`): el slack (ancho original − suma de anchos renderizados) se
+  reparte en gaps uniformes → borde derecho EXACTO con cualquier fuente (con x OCR fijas el borde
+  dependía del ancho del último glifo y quedaba corto/pasado según la fuente). Cada palabra lleva
+  espacio final real (tokens nunca soldados); si la fuente es más ancha que la línea (slack
+  negativo) → línea completa con espacios. (b) `apply_header_model` se ejecuta SIEMPRE: sin quórum
+  de plantilla sanitiza cabeceras/pies/números (`_sanitize_header_lines`, `_clean_text` quita
+  `~=`, `_` suelto: `_ 21` → `21`). Verificado en vidal: 4/4 rebuilt, 0 REVISAR, full-right
+  82-97 % (== entrada), cabecera p3 limpia. Notas al pie: clamp [0,6, 1,0]× cuerpo.
 - **Fix vidal** (post-vidal-prueba1): la puerta de tokens de SALIDA usa multiconjunto
   (`_token_multiset_ratio`), insensible al orden — el orden del layout puede diferir del orden
   crudo del OCR (cabecera al final) y no es pérdida de texto (en vidal daba falsos REVISAR al
