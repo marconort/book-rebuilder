@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from bookrebuilder.core.config import JobConfig
 from bookrebuilder.core.model import Block, Line, OcrPage, PageInfo, PageLayout, RawWord
 from bookrebuilder.core.quality import evaluate_page, output_gate_failures
@@ -184,3 +186,24 @@ def test_low_conf_ratio_is_review_note_not_fallback():
     action, notes = evaluate_page(_ocr(words), _info(), cfg, _layout(words))
     assert action == "text"
     assert any("REVISAR" in n and "confianza" in n for n in notes)
+
+
+def test_token_ratio_is_order_insensitive_multiset():
+    """La puerta de tokens mide PÉRDIDA de palabras, no orden: el orden del
+    layout (cabecera al final, bloques) puede diferir del orden crudo del OCR."""
+    from bookrebuilder.core.quality import _token_multiset_ratio
+
+    assert _token_multiset_ratio(["a", "b", "c"], ["c", "b", "a"]) == 1.0
+    assert _token_multiset_ratio(["a", "b", "c"], ["a", "b"]) == pytest.approx(2 / 3)
+    assert _token_multiset_ratio(["a", "a", "b"], ["a"]) == pytest.approx(1 / 3)
+
+
+def test_gate_uses_multiset_so_header_last_does_not_fail():
+    cfg = _cfg()
+    body = _body_words(100)
+    layout = _layout(body)
+    # la cabecera va al final del orden del layout pero está en el OCR al principio
+    hdr = Line(words=[_word("ENCABEZADO", x0=0, y0=40, bold=True)], bbox=(0, 30, 800, 55), font_px=20.0, kind="header")
+    layout.blocks.append(Block(lines=[hdr], bbox=hdr.bbox))
+    ocr_words = [_word("ENCABEZADO", x0=0, y0=40, bold=True)] + body
+    assert output_gate_failures(_ocr(ocr_words), layout, cfg) == []

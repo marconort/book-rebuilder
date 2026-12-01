@@ -44,6 +44,20 @@ def _ordered_token_ratio(ref: list[str], out: list[str]) -> float:
     return matched / len(ref)
 
 
+def _token_multiset_ratio(ref: list[str], out: list[str]) -> float:
+    """Fracción de tokens de ``ref`` presentes en ``out`` SIN importar el orden
+    (intersección de multiconjuntos). La puerta de salida mide PÉRDIDA de
+    palabras, no orden de lectura: el orden del layout (bloques/cabeceras) puede
+    diferir legítimamente del orden crudo del motor OCR."""
+    if not ref:
+        return 1.0
+    from collections import Counter
+
+    out_counts = Counter(out)
+    matched = sum(min(n, out_counts.get(tok, 0)) for tok, n in Counter(ref).items())
+    return matched / len(ref)
+
+
 def _styled_span_count(layout: PageLayout) -> int:
     """Número de tramos con estilo (negrita/cursiva) en líneas de cuerpo/título,
     contando RUNS de palabras consecutivas con estilo (igual que los spans que
@@ -81,7 +95,7 @@ def output_gate_failures(ocr: OcrPage, layout: PageLayout, cfg: JobConfig) -> li
     ref_tokens = [_token(w.text) for w in ocr.words if w.text.strip() and w.conf >= LOW_CONF_FLOOR]
     out_tokens = [_token(w.text) for b in layout.blocks for ln in b.lines for w in ln.words if w.text.strip()]
     if ref_tokens:
-        ratio = _ordered_token_ratio(ref_tokens, out_tokens)
+        ratio = _token_multiset_ratio(ref_tokens, out_tokens)
         if ratio < cfg.out_min_token_ratio:
             fails.append(f"similitud de tokens vs OCR {ratio:.0%} < {cfg.out_min_token_ratio:.0%}")
     return fails

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bookrebuilder.core.layout import build_layout, group_lines
-from bookrebuilder.core.model import OcrPage, RawWord
+from bookrebuilder.core.model import Line, OcrPage, RawWord
 
 
 def _word(text, x0, y0, x1, y1, conf=95.0):
@@ -338,3 +338,28 @@ def test_mark_bold_real_bold_word_not_short_noise():
     assert by_text["importante"] == [True], "palabra larga en negrita real -> bold"
     assert by_text["de"] == [False], "palabra corta gruesa (ruido) -> no bold"
     assert by_text["texto"] == [False] and by_text["normal"] == [False] and by_text["prueba"] == [False]
+
+
+def test_single_column_with_indented_outlier_has_no_boundaries():
+    """Una página de una columna con alguna línea sangrada o centrada no debe
+    detectar columnas fantasma (reordenaban la lectura, vidal p2)."""
+    from bookrebuilder.core.layout import _detect_column_boundaries
+
+    def ln(x0, y0, x1):
+        return Line(words=[_word("txt", x0, y0, x1, y0 + 20)], bbox=(x0, y0, x1, y0 + 20), font_px=20.0, kind="body")
+
+    lines = [ln(400, 100 + i * 30, 2100) for i in range(30)]
+    lines.append(ln(600, 40, 2100))  # sangría suelta
+    lines.append(ln(1400, 70, 1800))  # línea suelta centrada
+    assert _detect_column_boundaries(lines, 2277) == []
+
+
+def test_two_real_columns_detected():
+    from bookrebuilder.core.layout import _detect_column_boundaries
+
+    def ln(x0, y0, x1):
+        return Line(words=[_word("txt", x0, y0, x1, y0 + 20)], bbox=(x0, y0, x1, y0 + 20), font_px=20.0, kind="body")
+
+    lines = [ln(100, 100 + i * 30, 1000) for i in range(20)] + [ln(1200, 100 + i * 30, 2100) for i in range(20)]
+    bounds = _detect_column_boundaries(lines, 2277)
+    assert len(bounds) == 1 and 500 < bounds[0] < 700  # punto medio del hueco

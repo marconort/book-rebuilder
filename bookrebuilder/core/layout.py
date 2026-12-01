@@ -396,16 +396,24 @@ def _classify(line: Line, img_h: int, body_font_px: float) -> str:
 def _detect_column_boundaries(lines: list[Line], img_w: int) -> list[float]:
     """Detecta los huecos verticales que separan columnas a partir de los bordes
     izquierdos de las líneas de CUERPO/TÍTULO (cabeceras, pies y notas no cuentan:
-    creaban columnas fantasma y rompían el orden de lectura, H5)."""
+    creaban columnas fantasma y rompían el orden de lectura, H5).
+
+    Un hueco solo es columna REAL si hay líneas suficientes a AMBOS lados (>= 3 y
+    >= 15 % del total): en una página de una columna con párrafos sangrados, un
+    único x0 atípico no debe crear columnas fantasma que reordenen la lectura."""
     body_lines = [ln for ln in lines if ln.kind in ("body", "title")]
     x0s = sorted(ln.bbox[0] for ln in body_lines if ln.bbox[2] - ln.bbox[0] < 0.9 * img_w)
-    if not x0s:
+    if len(x0s) < 6:
         return []
     boundaries: list[float] = []
     prev = x0s[0]
     for x in x0s[1:]:
         if x - prev > 0.08 * img_w:
-            boundaries.append((prev + x) / 2)
+            cand = (prev + x) / 2
+            left = sum(1 for v in x0s if v < cand)
+            right = len(x0s) - left
+            if left >= 3 and right >= 3 and left >= 0.15 * len(x0s) and right >= 0.15 * len(x0s):
+                boundaries.append(cand)
         prev = x
     return boundaries
 
