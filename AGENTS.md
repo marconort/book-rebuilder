@@ -220,6 +220,13 @@ p3/p4/p5/p7 con 66-76 % de tokens por soldadura):
   θ≈0; cursiva real → θ≈0,2-0,3. Umbral `θ >= max(0,15, mediana_página + 0,10)` y se excluyen
   líneas en versales (>90 % mayúsculas). Verificado: vidal 0 cursivas (antes 4 falsas), naomi p7
   sigue detectando las reales (Commanding Heights...).
+- **Cursiva incrustada por palabra + calidad de capa OCR** (post-vidal-prueba4): `mark_italic`
+  marca también palabras sueltas en líneas rectas con la misma proyección vertical (umbral
+  `max(0,10, θ_línea+0,05)`, h≥8, len≥3) — arregla el D10 ("geographisch-statistische" ya sale en
+  cursiva; 0 falsas en páginas rectas). Y `layer_quality()` puntúa la capa OCR existente (fracción de
+  tokens alfanuméricos); si puntúa < `ocr_layer_min_quality` (defecto 0.80, flag
+  `--ocr-layer-min-quality`) se **descarta y la página se re-OCRea** con el motor elegido. Motor
+  `ocrmypdf` (`--engine ocrmypdf -l fra`) para escaneos difíciles: usa el preprocesado de ocrmypdf.
 - **Fix vidal-2** (post-vidal-prueba2): (a) las líneas "llenas" se colocan palabra a palabra
   **re-justificadas** (`_word_layout`): el slack (ancho original − suma de anchos renderizados) se
   reparte en gaps uniformes → borde derecho EXACTO con cualquier fuente (con x OCR fijas el borde
