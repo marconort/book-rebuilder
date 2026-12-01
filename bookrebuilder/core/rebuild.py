@@ -128,24 +128,28 @@ def _place_line(
                 else pymupdf.Font(fontname=base14_name())
             )
             fs = _line_font_size(font0, line.text, (line.bbox[2] - line.bbox[0]) * img.sx, fs)
-    for (bold, italic), span_words in _line_spans(words, line.bold, line.italic):
+    for span_idx, ((bold, italic), span_words) in enumerate(_line_spans(words, line.bold, line.italic)):
         file = fontset.file_for(bold=bold, italic=italic)
         font, alias, fontfile = cache.entry(file, bold, italic)
         if placement == "word":
             for w in span_words:
-                fs_w = _line_font_size(font, w.text, (w.x1 - w.x0) * img.sx, fs)
                 page.insert_text(
                     (img.x_pt(w.x0), base_pt),
                     w.text,
                     fontname=alias,
                     fontfile=fontfile,
-                    fontsize=fs_w,
+                    fontsize=fs,
                     color=(0, 0, 0),
                 )
         else:
             text = " ".join(w.text for w in span_words)
+            x = img.x_pt(span_words[0].x0)
+            if span_idx > 0:
+                space_w = font.text_length(" ", fontsize=fs)
+                text = " " + text
+                x -= space_w
             page.insert_text(
-                (img.x_pt(span_words[0].x0), base_pt),
+                (x, base_pt),
                 text,
                 fontname=alias,
                 fontfile=fontfile,

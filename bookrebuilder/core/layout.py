@@ -24,11 +24,15 @@ _RULE_CHARS = set("-–—_=─━┄┅┈┉┊┋═")
 _SUSPICIOUS_GLYPH_RE = re.compile(r"[A-Za-zÀ-ÿ]:[A-Za-zÀ-ÿ]")
 _WORD_HEIGHT_FACTOR = 0.75
 _LINE_HEIGHT_FACTOR = 0.72
-_BOLD_FACTOR = 1.25
+_BOLD_FACTOR_PAGE = 1.50
+_BOLD_FACTOR_LINE = 1.40
+_BOLD_MIN_WORD_LEN = 4
 _TITLE_RATIO = 1.35
 _ITALIC_SLOPE_MIN = 0.10
 _ITALIC_SLOPE_REL = 0.06
 _ITALIC_MIN_WORD_H = 5
+_ITALIC_WORD_DELTA = 0.20
+_ITALIC_WORD_ABS = 0.18
 _FOOTNOTE_Y = 0.80
 _FOOTNOTE_SIZE_RATIO = 0.9
 _LOW_CONF_FLOOR = 5.0
@@ -154,20 +158,32 @@ def _stroke_ratio(binary: np.ndarray, bbox) -> float:
     return float(dist[ink].mean()) / h
 
 
-def mark_bold(lines: list[Line], binary: np.ndarray | None) -> None:
-    """Marca en negrita las PALABRAS con trazo sensiblemente más grueso que la
-    mediana de página (la línea hereda la mayoría)."""
+def mark_bold(lines: list[Line], binary: np.ndarray | None, body_font_px: float = 0.0) -> None:
+    """Marca en negrita palabras con trazo claramente más grueso que la mediana
+    de página Y que la mediana de su propia línea (doble contraste, umbrales
+    estrictos) para no marcar texto plano con ruido de escaneo. La línea hereda
+    la mayoría."""
     if binary is None:
         return
-    ratios = [(w, _stroke_ratio(binary, (w.x0, w.y0, w.x1, w.y1))) for ln in lines for w in ln.words]
-    valid = [r for _, r in ratios if r > 0]
+    ratios = [(ln, w, _stroke_ratio(binary, (w.x0, w.y0, w.x1, w.y1))) for ln in lines for w in ln.words]
+    valid = [r for _, _, r in ratios if r > 0]
     if not valid:
         return
-    med = median(valid)
-    for w, r in ratios:
-        if r > 0 and r > med * _BOLD_FACTOR:
-            w.bold = True
+    page_med = median(valid)
+    min_h = 0.5 * body_font_px if body_font_px > 0 else _ITALIC_MIN_WORD_H
     for ln in lines:
+        line_ratios = [r for l2, w2, r in ratios if l2 is ln and r > 0]
+        line_med = median(line_ratios) if line_ratios else page_med
+        for l2, w, r in ratios:
+            if l2 is not ln or r <= 0:
+                continue
+            if (
+                len(w.text.strip()) >= _BOLD_MIN_WORD_LEN
+                and w.h >= min_h
+                and r > page_med * _BOLD_FACTOR_PAGE
+                and r > line_med * _BOLD_FACTOR_LINE
+            ):
+                w.bold = True
         n_bold = sum(1 for w in ln.words if w.bold)
         ln.bold = n_bold > len(ln.words) / 2
 
@@ -227,7 +243,7 @@ def mark_italic(lines: list[Line], binary: np.ndarray | None) -> None:
             ws = _word_slant(binary, (w.x0, w.y0, w.x1, w.y1))
             if ws is None or ls is None:
                 continue
-            if ws < ls - 0.10 and ws < -_ITALIC_SLOPE_MIN:
+            if ws < ls - _ITALIC_WORD_DELTA and ws < -_ITALIC_WORD_ABS:
                 w.italic = True
         if not ln.italic:
             n_it = sum(1 for w in ln.words if w.italic)
@@ -250,23 +266,20 @@ def detect_rules(binary: np.ndarray, img_w: int, img_h: int, existing: list[Line
     aunque el OCR no haya producido ninguna palabra para ellos."""
     import cv2
 
-    kw = max(15, img_w // 40)
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kw, 3))
+    kw = max(15, img_w // 50)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kw, 2))
     opened = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(opened, 8)
     rules: list[Line] = []
     for k in range(1, n):
         x, y, w, h, area = stats[k]
-        if w < 0.05 * img_w or h > 0.02 * img_h:
+        if w < 0.03 * img_w or h > 0.03 * img_h or h < 2:
             continue
-        if area < 0.0005 * img_w * img_h:
+        if area < 0.0002 * img_w * img_h:
             continue
         bbox = (float(x), float(y), float(x + w), float(y + h))
-        if any(
-            _overlap_ratio(bbox[0], bbox[2], e.bbox[0], e.bbox[2]) > 0.3
-            and _overlap_ratio(bbox[1], bbox[3], e.bbox[1], e.bbox[3]) > 0.5
-            for e in existing
-        ):
+        cx, cy = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2
+        if any(e.bbox[0] <= cx <= e.bbox[2] and e.bbox[1] <= cy <= e.bbox[3] for e in existing):
             continue
         rules.append(Line(words=[], bbox=bbox, kind="rule"))
     return rules
@@ -326,9 +339,9 @@ def build_layout(ocr: OcrPage, binary: np.ndarray | None = None, min_conf: float
     for w in words:
         w.low_conf = w.conf < min_conf
     lines = group_lines(words)
-    mark_bold(lines, binary)
     sizes = sorted(ln.font_px for ln in lines if len(ln.words) >= 3)
     body_font_px = float(median(sizes)) if sizes else (median([ln.font_px for ln in lines]) if lines else 0.0)
+    mark_bold(lines, binary, body_font_px)
     mark_rules(lines, body_font_px)
     mark_italic(lines, binary)
     for ln in lines:

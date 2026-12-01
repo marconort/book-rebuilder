@@ -79,6 +79,7 @@ def _refine_line(engine, gray, line: Line, language: str, min_conf: float):
     """Re-OCR de una línea completa a 3x (psm 7) y re-OCRa las palabras con glifos
     sospechosos. Devuelve (ok, fallback) donde fallback indica que la región debe
     conservarse como imagen."""
+    old_text = line.text
     new_words = _refine_region(engine, gray, line.bbox, language, scale=3, psm=7, min_conf=min_conf)
     if new_words and (
         _mean_conf(new_words) >= max(_mean_conf(line.words), min_conf) or len(new_words) > len(line.words)
@@ -93,7 +94,16 @@ def _refine_line(engine, gray, line: Line, language: str, min_conf: float):
             if fixed and len(fixed) == 1 and fixed[0].conf > w.conf and not is_suspicious_word(fixed[0].text):
                 w.text, w.conf = fixed[0].text, fixed[0].conf
     if line.needs_refine and line.kind in ("header", "footer", "page_number", "footnote"):
+        low_ratio = sum(1 for w in line.words if w.low_conf) / max(1, len(line.words))
+        if low_ratio > 0.3:
+            return False, True
         if line.kind == "page_number" and not _PAGE_NUMBER_RE.match(line.text.strip()):
+            return False, True
+        if (
+            line.kind in ("header", "footer")
+            and any(ch.isdigit() for ch in old_text)
+            and not any(ch.isdigit() for ch in line.text)
+        ):
             return False, True
         if _mean_conf([w for w in line.words if not w.low_conf]) < min_conf:
             return False, True
