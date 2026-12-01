@@ -80,7 +80,7 @@ def test_no_fake_rules_on_text_only_page():
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         pages = [
-            [(f"Linea de texto numero {i} sin ningun filete ni barra", 72, 100 + i * 24, 11, False)] for i in range(15)
+            [(f"Linea de texto numero {i} sin ningun filete ni barra", 72, 100 + i * 24, 11, False) for i in range(15)]
         ]
         make_text_pdf(td / "t.pdf", pages)
         scanify(td / "t.pdf", td / "s.pdf")
