@@ -213,6 +213,13 @@ p3/p4/p5/p7 con 66-76 % de tokens por soldadura):
   (`* † ‡ 1. 2)` aunque la altura de caja sea igual a la del cuerpo — las capas de ocrmypdf tienen
   alturas uniformes; `_place_line` les asigna su propio tamaño (clamp [50 %, 100 %] del cuerpo) en
   vez del cuantizado del cuerpo.
+- **Fix vidal** (post-vidal-prueba1): la puerta de tokens de SALIDA usa multiconjunto
+  (`_token_multiset_ratio`), insensible al orden — el orden del layout puede diferir del orden
+  crudo del OCR (cabecera al final) y no es pérdida de texto (en vidal daba falsos REVISAR al
+  1-8 % con todas las palabras presentes). Y `_detect_column_boundaries` solo acepta una columna
+  si hay ≥ 3 líneas y ≥ 15 % a AMBOS lados del hueco: en páginas de una columna con sangrías
+  detectaba columnas fantasma que reordenaban la lectura. Verificado sobre
+  `vidal-extracto-ocr.pdf`: boundaries=[], ratio=1.00, 4/4 sin REVISAR.
 
 Rama `vibe/bookrebuilder-fase2-fe9118`, PR #1 (borrador) en github.com/marconort/book-rebuilder.
 Base: `7da8947` (soporte entrada ocrmypdf). Tras la auditoría externa (rama
