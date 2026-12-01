@@ -187,6 +187,18 @@ p3/p4/p5/p7 con 66-76 % de tokens por soldadura):
   solape. `_word_gaps_ok` solo exige que el solape no supere ~5 % del tamaño de fuente
   (invisible; el caso medido en prueba7 era -0,9 pt a 18 pt). Si el solape es grande, la línea
   va con colocación completa y espacios reales.
+- **Reutilización de la capa OCR existente** (post-prueba9, p. ej. entradas de ocrmypdf): si la
+  página tiene texto invisible (render mode 3) con >= 30 palabras (`--reuse-ocr-layer auto`,
+  defecto), el motor usa esa capa como OcrPage (conf 100, coordenadas pt→px del espacio ocr_dpi)
+  y NO lanza OCR sobre la imagen: el texto es el de la capa ("Mandela", no "Mandcla") y se
+  ahorra el OCR por página. `always` reutiliza con >= 10 palabras; `never` siempre re-OCR.
+  `ocr_from_pdf_layer` redondea las coordenadas a int. Se aplica también en la pre-pasada del
+  modelo del documento. Con capa reutilizada, `_refine_line` nunca la maquilla (conf 100).
+- **Calibración global de ancho del cuerpo** (post-prueba9, margen derecho): un ÚNICO escalar por
+  página (`_calibrate_body_width`, mediana de ancho original/renderizado en líneas de cuerpo con
+  >= 4 palabras, clamp [0,90, 1,12]) para que las líneas completas terminen en el borde derecho
+  original aunque la fuente digital difiera en ancho de la del escaneo, SIN ruido de tamaño
+  línea a línea.
 
 Rama `vibe/bookrebuilder-fase2-fe9118`, PR #1 (borrador) en github.com/marconort/book-rebuilder.
 Base: `7da8947` (soporte entrada ocrmypdf). Tras la auditoría externa (rama
