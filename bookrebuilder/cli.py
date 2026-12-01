@@ -45,8 +45,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--engine",
         default="auto",
-        choices=["auto", "tesseract", "rapidocr"],
-        help="Motor OCR (defecto: auto = tesseract si está instalado, si no rapidocr)",
+        choices=["auto", "tesseract", "rapidocr", "ocrmypdf"],
+        help="Motor OCR (defecto: auto = tesseract si está instalado, si no rapidocr; "
+        "ocrmypdf reutiliza el preprocesado de ocrmypdf y extrae su capa con coordenadas)",
     )
     p.add_argument("--font", default=None, help='Fuente serif global, p. ej. "EB Garamond"')
     p.add_argument("--font-headings", default=None, help="Fuente para títulos (opcional)")
@@ -246,6 +247,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if failures else 0
 
     cfg = _job_from_args(args, input_path, args.output)
+    if cfg.engine == "ocrmypdf" and not engine_available("ocrmypdf"):
+        print(
+            "error: ocrmypdf no está instalado (pip install ocrmypdf; requiere tesseract y ghostscript)",
+            file=sys.stderr,
+        )
+        return 2
     if not engine_available("tesseract") and cfg.engine in ("auto", "tesseract"):
         if engine_available("rapidocr"):
             print(
@@ -254,7 +261,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             print(
-                "error: no hay ningún motor OCR disponible (instala tesseract o pip install bookrebuilder[rapidocr])",
+                "error: no hay ningún motor OCR disponible (instala tesseract, ocrmypdf o pip install bookrebuilder[rapidocr])",
                 file=sys.stderr,
             )
             return 2

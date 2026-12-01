@@ -21,6 +21,7 @@ from .model import Block, Line, OcrPage, PageLayout, RawWord
 
 _DESCENDERS = set("gjpqyßçðþ")
 _PAGE_NUMBER_RE = re.compile(r"^\d{1,5}$")
+_FOOTNOTE_MARKER_RE = re.compile(r"^[*†‡§¶#]\s|^\d{1,3}[.)]\s")
 _RULE_CHARS = set("-–—_=─━┄┅┈┉┊┋═")
 _SUSPICIOUS_GLYPH_RE = re.compile(r"[A-Za-zÀ-ÿ]:[A-Za-zÀ-ÿ]")
 _WORD_HEIGHT_FACTOR = 0.75
@@ -381,7 +382,11 @@ def _classify(line: Line, img_h: int, body_font_px: float) -> str:
         return "page_number" if _PAGE_NUMBER_RE.match(line.text.strip()) else "header"
     if cy > 0.93 * img_h:
         return "page_number" if _PAGE_NUMBER_RE.match(line.text.strip()) else "footer"
-    if cy > FOOTNOTE_ZONE_FRAC * img_h and body_font_px > 0 and line.font_px < body_font_px * _FOOTNOTE_SIZE_RATIO:
+    if (
+        cy > FOOTNOTE_ZONE_FRAC * img_h
+        and body_font_px > 0
+        and (line.font_px < body_font_px * _FOOTNOTE_SIZE_RATIO or _FOOTNOTE_MARKER_RE.match(line.text.strip()))
+    ):
         return "footnote"
     if body_font_px > 0 and line.font_px > body_font_px * _TITLE_RATIO:
         return "title"

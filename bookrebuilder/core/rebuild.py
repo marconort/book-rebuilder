@@ -151,7 +151,10 @@ def _place_line(
         return
     fontset = cache.set_for(line, cache.headings)
     base_pt = img.y_pt(line.baseline_px)
-    if line.kind in _BODY_KINDS and body_fs_pt > 0:
+    if line.kind == "footnote" and body_fs_pt > 0:
+        # la nota al pie usa su propio tamaño estimado (más pequeña que el cuerpo)
+        fs = _clamp(line.font_px * img.sy, 0.5 * body_fs_pt, body_fs_pt)
+    elif line.kind in _BODY_KINDS and body_fs_pt > 0:
         fs = body_fs_pt
     else:
         fs = line.font_px * img.sy
@@ -294,7 +297,7 @@ def _calibrate_body_width(img: PageImage, layout: PageLayout, cache: FontCache, 
     ratios: list[float] = []
     for b in layout.blocks:
         for ln in b.lines:
-            if ln.kind not in _BODY_KINDS or len(ln.words) < 4:
+            if ln.kind != "body" or len(ln.words) < 4:
                 continue
             text = " ".join(w.text for w in ln.words)
             w_pt = font.text_length(text, fontsize=body_fs_pt)

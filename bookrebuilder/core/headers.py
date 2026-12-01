@@ -40,12 +40,22 @@ def plantilla(text: str) -> str:
     return sin_tildes(re.sub(r"\d+", "N", text.strip()))
 
 
+def _tokens(text: str) -> list[str]:
+    """Tokens de palabra reales: [^\\W_]+ descarta puntuación y guiones bajos
+    sueltos ('~—_—' de un OCR malo no mete token '_')."""
+    return re.findall(r"[^\W_]+", sin_tildes(text))
+
+
 def _shape(text: str) -> str:
     """Forma de la cabecera por tokens ORDENADOS (insensible al orden de lectura
     del OCR): cada token que sea solo dígitos pasa a n y se ignora la puntuación
     pegada ('Agradecimientos 1/' -> 'agradecimientos n')."""
-    toks = re.findall(r"\w+", sin_tildes(text))
-    return " ".join(sorted("n" if tok.isdigit() else tok for tok in toks))
+    return " ".join(sorted("n" if tok.isdigit() else tok for tok in _tokens(text)))
+
+
+def _clean_text(text: str) -> str:
+    """Texto de cabecera limpio: solo tokens de palabra, sin basura del OCR."""
+    return " ".join(re.findall(r"[^\W_]+", text))
 
 
 def _fix_number_text(text: str, expected: int) -> str:
@@ -61,9 +71,14 @@ def first_number(text: str) -> str:
 
 @dataclass
 class HeaderModel:
-    """Plantillas de cabecera por paridad (índice % 2) + offset de numeración."""
+    """Plantillas de cabecera por paridad (índice % 2) + offset de numeración.
+
+    ``templates`` guarda la FORMA (tokens ordenados, dígitos->n) para comparar;
+    ``raw`` guarda el texto crudo más votado (en orden de lectura) para
+    reconstruir cabeceras limpias (quita la basura del OCR como '~=')."""
 
     templates: dict[int, str] = field(default_factory=dict)
+    raw: dict[int, str] = field(default_factory=dict)
     offsets: dict[int, int] = field(default_factory=dict)
     votes: dict[int, int] = field(default_factory=dict)
 
@@ -115,6 +130,9 @@ def build_header_model(samples: list[tuple[int, str]]) -> HeaderModel | None:
             continue
         model.templates[parity] = tmpl
         model.votes[parity] = votes
+        raw_counts = Counter(" ".join(txt.split()) for _, txt in items if _shape(txt) == tmpl)
+        if raw_counts:
+            model.raw[parity] = raw_counts.most_common(1)[0][0]
         offs = [int(first_number(txt)) - idx for idx, txt in items if first_number(txt)]
         if offs:
             model.offsets[parity] = int(median(offs))
@@ -164,9 +182,14 @@ def apply_header_model(layout: PageLayout, index: int, model: HeaderModel | None
                     f"REVISAR: cabecera {line.text!r} no casa con la plantilla de su paridad "
                     f"({model.templates.get(index % 2)!r}); región conservada como imagen"
                 )
-            elif verdict == "fix_number":
+            elif verdict in ("ok", "fix_number"):
                 exp = model.expected_number(index)
-                if exp is not None:
-                    _replace_words(line, _fix_number_text(line.text, exp))
-                    notes.append(f"número de cabecera corregido a {exp} según plantilla (índice + offset)")
+                tmpl = model.templates.get(index % 2, "")
+                base = model.raw.get(index % 2) or line.text
+                cleaned = _clean_text(base)
+                if exp is not None and "n" in tmpl:
+                    cleaned = _fix_number_text(cleaned, exp)
+                if cleaned and cleaned != line.text:
+                    _replace_words(line, cleaned)
+                    notes.append(f"cabecera normalizada con la plantilla de su paridad: {cleaned!r}")
     return notes

@@ -34,6 +34,8 @@ def engine_available(name: str) -> bool:
 
     if name == "tesseract":
         return shutil.which("tesseract") is not None
+    if name == "ocrmypdf":
+        return shutil.which("ocrmypdf") is not None
     if name == "rapidocr":
         return importlib.util.find_spec("rapidocr_onnxruntime") is not None
     return False

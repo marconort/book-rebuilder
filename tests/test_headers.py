@@ -90,7 +90,7 @@ def test_apply_header_model_fix_number_conserva_texto():
     assert hdr.words[0].text == "Agradecimientos 17"
     assert hdr.words[0].bold is True
     assert hdr.needs_refine is False
-    assert any("corregido" in n for n in notes)
+    assert any("corregido" in n or "plantilla" in n for n in notes)
 
 
 def test_apply_header_model_page_number_corregido():
@@ -126,3 +126,21 @@ def test_apply_header_model_none_es_noop():
     fb: list = []
     assert apply_header_model(_layout([hdr]), 2, None, fb) == []
     assert fb == []
+
+
+def test_shape_ignora_basura_del_ocr():
+    from bookrebuilder.core.headers import _shape
+
+    assert _shape("16 ~—_— La doctrina del shock") == _shape("18 La doctrina del shock")
+    assert _shape("Agradecimientos 1/") == _shape("Agradecimientos 17")
+
+
+def test_apply_header_model_limpia_basura_y_numero_en_ok():
+    model = build_header_model(_samples())
+    hdr = Line(words=[_word("20 ~=La doctrina del shock")], bbox=(100, 50, 700, 68), font_px=20.0, kind="header")
+    layout = _layout([hdr])
+    fb: list = []
+    notes = apply_header_model(layout, 3, model, fb)  # índice 3 -> nº esperado 18
+    assert fb == [], "la forma casa con la plantilla: no debe caer a imagen"
+    assert hdr.words[0].text == "18 La doctrina del shock"
+    assert any("plantilla" in n for n in notes)
