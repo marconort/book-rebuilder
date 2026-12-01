@@ -1,0 +1,140 @@
+"""Tests del gating de salida de evaluate_page (condiciones de SALIDA, PR #2).
+
+La acción "text" exige, por página: 0 barras fuera de la zona de notas,
+recuento de palabras con estilo dentro del umbral y similitud de tokens
+contra el propio OCR de entrada. Si no se cumplen -> image_fallback + REVISAR.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from bookrebuilder.core.config import JobConfig
+from bookrebuilder.core.model import Block, Line, OcrPage, PageInfo, PageLayout, RawWord
+from bookrebuilder.core.quality import evaluate_page, output_gate_failures
+
+IMG_W, IMG_H = 1000, 1400
+
+
+def _cfg() -> JobConfig:
+    return JobConfig(input_path=Path("in.pdf"), output_path=Path("out.pdf"), mode="balanced").resolved()
+
+
+def _info() -> PageInfo:
+    return PageInfo(
+        index=0,
+        width_pt=600.0,
+        height_pt=840.0,
+        rotation=0,
+        has_digital_text=False,
+        is_blank=False,
+        color_mode="gray",
+        image_dpi=300.0,
+        image_covers_page=True,
+        ink_fraction=0.1,
+    )
+
+
+def _word(
+    text: str, conf: float = 90.0, x0: int = 0, y0: int = 200, bold: bool = False, italic: bool = False
+) -> RawWord:
+    return RawWord(text=text, x0=x0, y0=y0, x1=x0 + 50, y1=y0 + 20, conf=conf, bold=bold, italic=italic)
+
+
+def _ocr(words: list[RawWord]) -> OcrPage:
+    return OcrPage(words=words, img_w=IMG_W, img_h=IMG_H, engine="test")
+
+
+def _layout(words: list[RawWord], rules: list[Line] | None = None, kind: str = "body") -> PageLayout:
+    ln = Line(words=words, bbox=(0, 200, 800, 220), font_px=20.0, kind=kind)
+    return PageLayout(
+        blocks=[Block(lines=[ln], bbox=ln.bbox)], img_w=IMG_W, img_h=IMG_H, body_font_px=20.0, rules=rules or []
+    )
+
+
+def _rule(y0: int) -> Line:
+    return Line(words=[], bbox=(100.0, float(y0), 900.0, float(y0 + 3)), kind="rule")
+
+
+def _body_words(n: int, styled: int = 0) -> list[RawWord]:
+    words = [_word(f"pal{i}", x0=i * 60) for i in range(n)]
+    for i in range(styled):
+        words[i].bold = True
+    return words
+
+
+def test_blank_and_empty_pages():
+    cfg = _cfg()
+    info = _info()
+    info.is_blank = True
+    assert evaluate_page(_ocr([]), info, cfg)[0] == "blank"
+    info.is_blank = False
+    action, notes = evaluate_page(_ocr([]), info, cfg)
+    assert action == "image_fallback"
+    assert any(n.startswith("REVISAR") for n in notes)
+
+
+def test_low_confidence_page_falls_back():
+    cfg = _cfg()
+    words = [_word(f"w{i}", conf=30.0) for i in range(20)]
+    action, notes = evaluate_page(_ocr(words), _info(), cfg)
+    assert action == "image_fallback"
+    assert any("REVISAR" in n for n in notes)
+
+
+def test_normal_page_is_text():
+    cfg = _cfg()
+    words = _body_words(100)
+    action, _ = evaluate_page(_ocr(words), _info(), cfg, _layout(words))
+    assert action == "text"
+
+
+def test_bar_outside_footnote_zone_forces_fallback():
+    cfg = _cfg()
+    words = _body_words(100)
+    layout = _layout(words, rules=[_rule(500)])
+    action, notes = evaluate_page(_ocr(words), _info(), cfg, layout)
+    assert action == "image_fallback"
+    assert any("barra" in n and "REVISAR" in n for n in notes)
+
+
+def test_bar_inside_footnote_zone_is_allowed():
+    cfg = _cfg()
+    words = _body_words(100)
+    layout = _layout(words, rules=[_rule(1200)])
+    action, _ = evaluate_page(_ocr(words), _info(), cfg, layout)
+    assert action == "text"
+
+
+def test_too_many_styled_words_forces_fallback():
+    cfg = _cfg()
+    words = _body_words(100, styled=25)
+    action, notes = evaluate_page(_ocr(words), _info(), cfg, _layout(words))
+    assert action == "image_fallback"
+    assert any("estilo" in n for n in notes)
+
+
+def test_few_styled_words_allowed():
+    cfg = _cfg()
+    words = _body_words(100, styled=5)
+    fails = output_gate_failures(_ocr(words), _layout(words), cfg)
+    assert fails == []
+
+
+def test_low_token_similarity_forces_fallback():
+    cfg = _cfg()
+    ocr_words = _body_words(100)
+    layout_words = ocr_words[:60]
+    action, notes = evaluate_page(_ocr(ocr_words), _info(), cfg, _layout(layout_words))
+    assert action == "image_fallback"
+    assert any("tokens" in n for n in notes)
+
+
+def test_header_and_footnote_words_not_counted_as_body_styles():
+    cfg = _cfg()
+    body = _body_words(100)
+    header_words = [_word("ENCABEZADO", x0=0, y0=40, bold=True)]
+    layout = _layout(body)
+    hdr = Line(words=header_words, bbox=(0, 30, 800, 55), font_px=20.0, kind="header")
+    layout.blocks.append(Block(lines=[hdr], bbox=hdr.bbox))
+    assert output_gate_failures(_ocr(body + header_words), layout, cfg) == []

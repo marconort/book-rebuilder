@@ -34,7 +34,7 @@ _ITALIC_MIN_WORD_H = 5
 _ITALIC_WORD_DELTA = 0.25
 _ITALIC_WORD_ABS = 0.22
 _ITALIC_WORD_MIN_LEN = 5
-_FOOTNOTE_Y = 0.80
+FOOTNOTE_ZONE_FRAC = 0.80
 _FOOTNOTE_SIZE_RATIO = 0.9
 _LOW_CONF_FLOOR = 5.0
 
@@ -304,7 +304,7 @@ def _classify(line: Line, img_h: int, body_font_px: float) -> str:
         return "page_number" if _PAGE_NUMBER_RE.match(line.text.strip()) else "header"
     if cy > 0.93 * img_h:
         return "page_number" if _PAGE_NUMBER_RE.match(line.text.strip()) else "footer"
-    if cy > _FOOTNOTE_Y * img_h and body_font_px > 0 and line.font_px < body_font_px * _FOOTNOTE_SIZE_RATIO:
+    if cy > FOOTNOTE_ZONE_FRAC * img_h and body_font_px > 0 and line.font_px < body_font_px * _FOOTNOTE_SIZE_RATIO:
         return "footnote"
     if body_font_px > 0 and line.font_px > body_font_px * _TITLE_RATIO:
         return "title"

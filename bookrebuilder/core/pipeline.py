@@ -269,7 +269,7 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                     ]
                 else:
                     figures = []
-                action, notes = evaluate_page(ocr, w_info, cfg)
+                action, notes = evaluate_page(ocr, w_info, cfg, layout)
 
                 _progress(progress_cb, "reconstrucción", page_no, total, f"Reconstruyendo página {page_no}/{total}")
                 if action == "text":
