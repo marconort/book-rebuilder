@@ -1,0 +1,165 @@
+# AGENTS.md — BookRebuilder
+
+Instrucciones del proyecto para cualquier sesión de trabajo (code/work) sobre este repo.
+Versión original del brief en la conversación; esto es la versión operativa vigente.
+
+## 1. Qué es BookRebuilder y qué NO es
+
+Aplicación de código abierto para Linux que transforma **libros escaneados en PDF (páginas = imagen)**
+en **PDF reconstruidos digitalmente**: cada página se reconstruye tipográficamente con texto
+vectorial real colocado en las coordenadas originales detectadas por OCR.
+
+Reglas innegociables:
+
+- **NO** es un envoltorio de OCRmyPDF ni añade una capa de texto invisible sobre la imagen.
+- **NO** convierte a EPUB ni redistribuye párrafos libremente: se conserva la geometría original
+  (líneas, bloques, columnas, márgenes, encabezados, pies, números de página, notas a pie).
+- **NO** elimina ilustraciones por accidente: si hay duda texto/imagen, se conserva la región original.
+- **NO** se modifica nunca el archivo original (procesamiento en temporales, salida aparte).
+- **NO** se envía nada a servicios externos: todo local (Tesseract local por defecto; otros motores
+  opcionales y locales, p. ej. RapidOCR).
+- La prioridad es la **fidelidad visual y de contenido**, no el tamaño. Nunca sacrificar fidelidad
+  por reducir bytes. Una página de baja confianza OCR se conserva como imagen antes que imprimir
+  texto dudoso.
+
+## 2. Objetivo del PDF de salida
+
+Mismo número de páginas y dimensiones exactas que el original; texto seleccionable/buscable/copiable;
+fuentes embebidas (subset); ilustraciones como recortes optimizados en su posición; metadatos copiados;
+sin almacenar la foto completa de páginas de texto. Modos: `conservative` / `balanced` / `aggressive`.
+
+## 3. Tipografía: flexibilidad para parecerse al original
+
+Objetivo: que la página reconstruida sea lo más parecida posible a la original, también en la
+**forma de las letras**, no solo en la posición.
+
+- **Selección automática de la fuente más parecida**: además de `--font` (fuente global) y
+  `--font-headings` (títulos), el sistema debe poder **elegir por página/bloque la fuente
+  instalada cuya métrica se parezca más al escaneo**: comparar el ancho medio de glifo y la altura
+  de x de las cajas OCR contra las métricas reales de las fuentes candidatas (via fontconfig/PyMuPDF)
+  y quedarse con la mejor. Cadena por defecto: Noto Serif → Liberation Serif → EB Garamond → DejaVu Serif.
+- **Fuentes distintas por sección**: título/cabeceras pueden usar otra familia que el cuerpo si
+  la métrica lo indica; configurable por CLI y GUI.
+- **Cuidado con el formato de la fuente** (reglas duras):
+  - Nunca deformar glifos: no aplicar escalado horizontal/vertical no uniforme.
+  - El ajuste de tamaño por anchura de línea (width-fit) solo en títulos y con clamp estricto
+    (±30 %); el cuerpo usa la mediana de página cuantizada (sin ruido línea a línea).
+  - Estilos (negrita/cursiva) por palabra con umbrales estrictos (doble contraste de trazo;
+    sesgo negativo relativo) para evitar falsos estilos; spans con espacio real entre ellos.
+  - Fuentes siempre **embebidas y subseteadas** (Type0/Identity-H vale) para portátilidad.
+- Si ninguna fuente instalada se parece, se usa la de la cadena por defecto y se anota en el informe.
+
+## 4. Arquitectura (motor único compartido por CLI y GUI)
+
+```
+bookrebuilder/
+├── cli.py            # CLI argparse (entry point `bookrebuilder`)
+└── core/             # ÚNICO motor — la GUI importa esto mismo, nada de duplicar lógica
+    ├── config.py     # JobConfig, presets de modo/calidad, rangos de páginas, TOML
+    ├── model.py      # dataclasses: RawWord/Line/Block/PageLayout/FigureRegion/PageResult/Report
+    ├── pdf_analyzer.py  # páginas, dimensiones, rotación, dpi, color, texto existente, vacías
+    ├── renderer.py   # imagen embebida nativa o render a DPI; conversión px↔pt; ensure_min_dpi
+    ├── image_clean.py   # deskew, blanqueado de fondo, denoise, máscara binaria
+    ├── ocr/          # OcrEngine protocol + tesseract (TSV, por defecto) + rapidocr (opcional)
+    ├── layout.py     # palabras→líneas→bloques, orden de lectura por nº real de columnas,
+    │                 #   estilos por palabra (negrita por trazo, cursiva por sesgo), filetes,
+    │                 #   clasificación título/cabecera/pie/nota/nº página
+    ├── figures.py    # figuras = tinta no reclamada por OCR; se descartan las de aspecto de
+    │                 #   texto, sólidas (manchas) y de borde
+    ├── fonts.py      # fontconfig + escaneo de dirs; cadena Noto Serif→Liberation→EB Garamond→DejaVu
+    ├── rebuild.py    # colocación geométrica línea a línea (x, baseline) con spans por estilo,
+    │                 #   tamaño de cuerpo cuantizado a la mediana, filetes como vectores,
+    │                 #   figuras embebidas, fallback de región/página a imagen
+    ├── quality.py    # umbrales de confianza; páginas/regiones a revisar
+    └── pipeline.py   # orquestación, prefetch paralelo del OCR, re-OCR de cabeceras/notas,
+                      # progreso por fase, escritura atómica en temporal, informe final
+```
+
+Principio clave de la reconstrucción geométrica: cada línea OCR se dibuja como texto real en su
+posición original (x = inicio de línea, y = baseline estimada); el tamaño de cuerpo se cuantiza a la
+mediana de página (el ajuste por anchura solo en títulos); los spans de estilo llevan espacio real
+entre ellos para que el texto siga siendo buscable.
+
+## 5. Interfaces
+
+- **CLI** (estilo OCRmyPDF): `bookrebuilder libro.pdf -o out.pdf [--language spa] [--engine auto]
+  [--font "EB Garamond"] [--mode balanced] [--quality medium] [--pages 1-50] [--ocr-dpi 300]
+  [--placement line|word|block] [--preview] [--batch dir -o dir] [--config job.toml] [-j N]`.
+  Barra de progreso con ETA suavizado, códigos de salida 0/1/2.
+- **GUI** (Fase 4, pendiente): PySide6, mismo `core.pipeline` con los mismos `JobConfig` y callbacks.
+  Debe incluir: drag&drop, selección de salida, info del original, ajustes (idioma, motor, fuente,
+  modo, calidad, conservación de ilustraciones, umbrales), **vista previa comparativa
+  original|reconstruido con zoom y navegación**, progreso por fase con ETA, e informe final.
+
+## 6. Calidad y seguridad
+
+- Umbrales de confianza configurables (`--min-confidence`, `--page-min-confidence`); registro de
+  errores OCR; páginas/regiones de baja confianza → imagen + marcar "REVISAR" en el informe.
+- Re-OCR de cabeceras/pies/nº de página/notas a 3× (psm 7) y de palabras con glifos raros a 4× (psm 8);
+  si no mejoran, la región queda como imagen (fallback por región).
+- El informe final debe indicar: tamaño original/final, % de reducción, páginas procesadas,
+  con problemas OCR, ilustraciones conservadas y páginas que requieren revisión.
+- Nunca se borra información del original; la salida se escribe en temporal y se mueve al destino.
+
+## 7. Licencias y atribución
+
+- Proyecto bajo **MIT** (ver `LICENSE`).
+- `NOTICE`: código/ideas adaptados de **scan2pdf** (MIT, github.com/chen3feng/scan2pdf) — mantener
+  atribución. **pdfclean** (github.com/killerwolf/pdfclean) NO tiene licencia: solo inspiración,
+  código reimplementado de forma independiente, nunca copiar.
+- Si cambias la licencia del proyecto, decide explícitamente con el propietario; por defecto MIT.
+
+## 8. Pruebas
+
+- `pytest` (los tests generan PDF escaneados sintéticos: texto→imagen con ruido/amarilleo).
+- Suite obligatoria: config/rangos, parseo TSV, layout (líneas/columnas/filetes/cursiva/negrita),
+  figuras (rechazo de texto/sólidos/borde), geometría px↔pt, e2e (páginas y dimensiones idénticas,
+  texto seleccionable, original sin modificar, fallback a imagen).
+- Tests de regresión fijos (no romperlos): página plana con <1 % de palabras estiladas;
+  tokens extraídos ≥ 80 % de palabras OCR (texto buscable); nº de páginas preservado 1:1.
+- Fixtures de validación externas: extractos de libros reales (p. ej. el de Naomi Klein usado en
+  las evaluaciones) con métricas: geometría (mediana/p90 distancia), CER manual, % estilos falsos,
+  filetes presentes, cabeceras == plantilla.
+
+## 9. Estilo de código y entrega
+
+- Python ≥ 3.11, type hints, docstrings en español, sin comentarios inline sueltos.
+- `ruff check` y `ruff format --check` limpios antes de cada commit; `pytest` en verde.
+- Trabajo por fases (1 investigación ✅, 2 prototipo CLI ✅, 3 validación ✅, 4 GUI pendiente,
+  5 optimización en curso, 6 distribución pendiente).
+- Entrega: rama `vibe/<slug>-fe9118`, PR en borrador contra `main` (PR #1 existente); no hacer
+  push a `main` ni force-push; no crear repositorios nuevos.
+- Rendimiento: perfilar antes de optimizar (>94 % del tiempo está en motores nativos: OCR ~60 %);
+  apalancas: `-j` (workers = núcleos), `--ocr-dpi`, limpieza/figuras a resolución nativa.
+  No reescribir en Rust salvo un módulo puntual vía PyO3 si el perfil lo demuestra.
+
+## 10. Estado actual (última actualización: commit `cd8fd79` + fixes posteriores)
+
+Rama `vibe/bookrebuilder-fase2-fe9118`, PR #1 (borrador) en github.com/marconort/book-rebuilder.
+
+Implementado y verificado (32 tests en verde, `ruff` limpio):
+
+- Motor `core/` completo + CLI con barra de progreso y ETA suavizado.
+- Reconstrucción geométrica línea a línea: dimensiones y nº de páginas 1:1, dy mediana ~0,6 pt en
+  libros reales; cuerpo cuantizado a la mediana de página; títulos con ajuste de anchura (clamp ±30 %).
+- Limpieza a resolución nativa + OCR a `--ocr-dpi` (defecto 300); measured 5,02 → 3,32 s/página (−34 %).
+- Figuras seguras: rechazo de regiones con aspecto de texto/sólidas/de borde; embebido sin manchas
+  negras (PNG grises aclarada, guarda anti->50 % negro; conservador = recorte original JPEG).
+- Estilos por palabra estrictos (regresión R1 corregida: <1 % en página plana) y spans con espacios
+  reales (R2 corregida: texto buscable, test ≥80 % tokens).
+- Re-OCR de cabeceras/pies/notas (3×, psm 7) y de palabras con glifos raros (4×, psm 8); fallback por
+  región a imagen cuando no mejoran; filetes por morfología dibujados como vectores.
+- `examples/benchmark.py`, `examples/make_sample_scan.py`, tests sintéticos + de regresión.
+- `AGENTS.md` (este archivo) como instrucciones del proyecto; README enlaza a él.
+
+Pendiente (orden recomendado):
+
+1. **Fase 4 — GUI PySide6** con vista previa comparativa original|reconstruido (zoom sincronizado,
+   navegación), controles de config y progreso; mismo `core.pipeline`.
+2. **Selección automática de fuente por métrica** (sección 3): puntuar fuentes instaladas contra las
+   cajas OCR de la página y elegir la más parecida; fuentes por sección.
+3. Diccionario (hunspell/lista propia) para palabras fusionadas y nombres propios; validación de
+   cabeceras contra plantilla (título + nº de página esperado).
+4. Fase 6 — distribución: PyInstaller + AppImage con tesseract/tessdata/fuentes empaquetados; docs.
+5. Re-evaluación externa con fixture fijo (extracto Naomi Klein) y con capítulo con figuras,
+   notas densas y 2 columnas; métricas: geometría p90, CER, % estilos falsos, filetes, cabeceras.
