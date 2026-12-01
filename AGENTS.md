@@ -135,7 +135,7 @@ entre ellos para que el texto siga siendo buscable.
   apalancas: `-j` (workers = núcleos), `--ocr-dpi`, limpieza/figuras a resolución nativa.
   No reescribir en Rust salvo un módulo puntual vía PyO3 si el perfil lo demuestra.
 
-## 10. Estado actual (última actualización: pasos 0-4 de la segunda auditoría, PR #2 §5-8)
+## 10. Estado actual (última actualización: pasos 0-5 de la segunda auditoría, PR #2 §5-8)
 
 Pasos 0-3 aplicados sobre la segunda auditoría (PR #2, `EVALUACION_EXTERNA.md` §5-8 + Apéndice B),
 un commit por paso con suite verde: Paso 0 fixture `tests/verificar_salida.py` (Apéndice B v2
@@ -149,7 +149,9 @@ Limitación conocida: cursivas incrustadas en párrafo recto quedan como redonda
 de cabecera por paridad (`core/headers.py`): pre-pasada OCR de la franja superior (y<12 %) de hasta
 8 páginas, voto mayoritario por paridad (dígitos->n), offset = mediana(nº cabecera - índice);
 cabecera que no casa -> región a imagen; forma ok pero número mal -> corregido a índice+offset;
-nº de página == índice+offset comprobado.
+nº de página == índice+offset comprobado; Paso 5 nota al pie como región: re-OCR del recorte
+completo (3x, psm 6) con fallback a imagen si falla, bloque único de nota ordenado solo por y y
+siempre al final del orden de lectura.
 
 Rama `vibe/bookrebuilder-fase2-fe9118`, PR #1 (borrador) en github.com/marconort/book-rebuilder.
 Base: `7da8947` (soporte entrada ocrmypdf). Tras la auditoría externa (rama
