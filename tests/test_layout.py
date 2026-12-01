@@ -236,3 +236,46 @@ def test_italic_is_line_level_only():
     ln_b = next(v for k, v in flags.items() if "cursiva" in k)
     assert ln_a[0] is False and not any(ln_a[1]), "cursiva incrustada queda redonda (limitación documentada)"
     assert ln_b[0] is True and all(ln_b[1]), "línea cursiva entera: todas sus palabras en cursiva"
+
+
+def test_footnote_region_single_block_y_order():
+    """Paso 5 (D7): todas las líneas de nota al pie quedan en UN bloque, ordenadas
+    solo por y (nunca por columnas) y al final del orden de lectura."""
+    words = []
+    for y in range(100, 500, 40):
+        words += [_word(f"cuerpo{i}", 100 + i * 70, y, 160 + i * 70, y + 28) for i in range(4)]
+    words += [
+        _word("1", 100, 660, 115, 678),
+        _word("primera", 125, 660, 200, 678),
+        _word("linea", 210, 660, 260, 678),
+        _word("segunda", 100, 690, 170, 708),
+        _word("linea", 180, 690, 230, 708),
+        _word("tercera", 300, 720, 380, 738),
+    ]
+    ocr = OcrPage(words=words, img_w=600, img_h=800)
+    layout = build_layout(ocr, binary=None, min_conf=40.0)
+    fn_blocks = [b for b in layout.blocks if any(ln.kind == "footnote" for ln in b.lines)]
+    assert len(fn_blocks) == 1, f"la nota debe ser un único bloque: {len(fn_blocks)}"
+    fn = fn_blocks[0]
+    ys = [ln.bbox[1] for ln in fn.lines]
+    assert ys == sorted(ys), f"dentro de la nota solo se ordena por y: {ys}"
+    assert all(ln.kind == "footnote" for ln in fn.lines)
+    assert layout.blocks[-1] is fn, "la nota va al final del orden de lectura"
+
+
+def test_footnote_y_order_even_in_two_column_body():
+    """Con cuerpo a dos columnas, la nota sigue yendo al final y ordenada solo por y
+    (la línea de x=400 no debe saltar antes que la de x=50 por el sort de columnas)."""
+    words = []
+    for y in range(100, 400, 40):
+        words += [_word(f"izq{i}", 50 + i * 60, y, 100 + i * 60, y + 28) for i in range(3)]
+        words += [_word(f"der{i}", 350 + i * 60, y, 400 + i * 60, y + 28) for i in range(3)]
+    words += [_word("nota", 50, 660, 120, 678), _word("pie", 130, 660, 180, 678)]
+    words += [_word("otra", 400, 690, 470, 708), _word("linea", 480, 690, 530, 708)]
+    ocr = OcrPage(words=words, img_w=600, img_h=800)
+    layout = build_layout(ocr, binary=None, min_conf=40.0)
+    fn_blocks = [b for b in layout.blocks if any(ln.kind == "footnote" for ln in b.lines)]
+    assert len(fn_blocks) == 1
+    ys = [ln.bbox[1] for ln in fn_blocks[0].lines]
+    assert ys == sorted(ys) and ys[0] < 700, f"orden por y dentro de la nota: {ys}"
+    assert layout.blocks[-1] is fn_blocks[0]

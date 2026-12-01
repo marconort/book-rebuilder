@@ -31,8 +31,8 @@ from .headers import (
     build_header_model,
 )
 from .image_clean import clean_image
-from .layout import _PAGE_NUMBER_RE, _bbox_of, _estimate_baseline, build_layout, is_suspicious_word
-from .model import FigureRegion, Line, OcrPage, PageResult, RawWord, Report
+from .layout import _PAGE_NUMBER_RE, _bbox_of, _estimate_baseline, build_layout, group_lines, is_suspicious_word
+from .model import Block, FigureRegion, Line, OcrPage, PageLayout, PageResult, RawWord, Report
 from .ocr import get_engine
 from .pdf_analyzer import analyze_document
 from .quality import evaluate_page
@@ -164,6 +164,46 @@ def _sample_header_model(pool, src, infos, selected, cfg: JobConfig, engine):
     return build_header_model(samples)
 
 
+def _refine_footnote_region(engine, gray, layout: PageLayout, language: str, min_conf: float):
+    """Paso 5 (D5/D7): re-OCR de la REGIÓN de nota al pie completa (recorte
+    reescalado 3x, psm 6) y sustitución de sus líneas, ordenadas por y dentro de
+    la región. Devuelve el bbox de la región para conservarla como imagen si la
+    nota falla (confianza baja antes y después); None si queda bien."""
+    fn_lines = [ln for b in layout.blocks for ln in b.lines if ln.kind == "footnote"]
+    if not fn_lines:
+        return None
+    bbox = (
+        min(ln.bbox[0] for ln in fn_lines),
+        min(ln.bbox[1] for ln in fn_lines),
+        max(ln.bbox[2] for ln in fn_lines),
+        max(ln.bbox[3] for ln in fn_lines),
+    )
+    old_words = [w for ln in fn_lines for w in ln.words]
+    old_mean = _mean_conf(old_words)
+    new_words = _refine_region(engine, gray, bbox, language, scale=3, psm=6, min_conf=min_conf)
+    if new_words:
+        new_mean = _mean_conf(new_words)
+        if new_mean > old_mean or len(new_words) > len(old_words):
+            new_lines = group_lines(new_words)
+            for ln in new_lines:
+                ln.kind = "footnote"
+                ln.needs_refine = False
+            new_lines.sort(key=lambda ln: ln.bbox[1])
+            target = next((b for b in layout.blocks if any(ln.kind == "footnote" for ln in b.lines)), None)
+            if target is None:
+                target = Block(lines=[], bbox=bbox)
+                layout.blocks.append(target)
+            target.lines = new_lines
+            target.bbox = (
+                min(ln.bbox[0] for ln in new_lines),
+                min(ln.bbox[1] for ln in new_lines),
+                max(ln.bbox[2] for ln in new_lines),
+                max(ln.bbox[3] for ln in new_lines),
+            )
+            return bbox if new_mean < min_conf else None
+    return bbox if old_mean < min_conf else None
+
+
 def run_job(cfg: JobConfig, progress_cb=None) -> Report:
     """Ejecuta un trabajo de reconstrucción completo y devuelve el informe."""
     t0 = time.monotonic()
@@ -277,17 +317,26 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                     binary_ocr = binary_native
                 layout = build_layout(ocr, binary_ocr, min_conf=cfg.min_word_conf)
                 fallback_regions: list = []
-                if any(ln.needs_refine for b in layout.blocks for ln in b.lines):
+                footnote_dubious = any(
+                    ln.kind == "footnote" and (ln.needs_refine or any(w.low_conf for w in ln.words))
+                    for b in layout.blocks
+                    for ln in b.lines
+                )
+                if any(ln.needs_refine for b in layout.blocks for ln in b.lines) or footnote_dubious:
                     gray_ocr = cv2.cvtColor(img.color(), cv2.COLOR_BGR2GRAY)
                     for block in layout.blocks:
                         for line in block.lines:
-                            if line.kind == "rule" or not line.needs_refine:
+                            if line.kind in ("rule", "footnote") or not line.needs_refine:
                                 continue
                             ok, fb = _refine_line(engine, gray_ocr, line, cfg.language, cfg.min_word_conf)
                             if fb or (
                                 not ok and _mean_conf([w for w in line.words if not w.low_conf]) < cfg.min_word_conf
                             ):
                                 fallback_regions.append(line.bbox)
+                    if footnote_dubious:
+                        fb_region = _refine_footnote_region(engine, gray_ocr, layout, cfg.language, cfg.min_word_conf)
+                        if fb_region is not None and fb_region not in fallback_regions:
+                            fallback_regions.append(fb_region)
                 header_notes: list[str] = []
                 if header_model is not None:
                     header_notes = apply_header_model(layout, index, header_model, fallback_regions)

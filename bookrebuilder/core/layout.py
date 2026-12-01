@@ -343,18 +343,57 @@ def _detect_column_boundaries(lines: list[Line], img_w: int) -> list[float]:
     return boundaries
 
 
+def _merge_footnote_block(blocks: list[Block]) -> list[Block]:
+    """Une TODAS las líneas de nota al pie en UN único bloque (Paso 5, D7): dentro
+    de la nota el orden de lectura es solo por y, nunca por columnas."""
+    fn_lines: list[Line] = []
+    rest: list[Block] = []
+    for b in blocks:
+        keep = [ln for ln in b.lines if ln.kind != "footnote"]
+        fn_lines.extend(ln for ln in b.lines if ln.kind == "footnote")
+        if keep:
+            b.lines = keep
+            b.bbox = (
+                min(ln.bbox[0] for ln in keep),
+                min(ln.bbox[1] for ln in keep),
+                max(ln.bbox[2] for ln in keep),
+                max(ln.bbox[3] for ln in keep),
+            )
+            rest.append(b)
+    if fn_lines:
+        fn_lines.sort(key=lambda ln: ln.bbox[1])
+        rest.append(
+            Block(
+                lines=fn_lines,
+                bbox=(
+                    min(ln.bbox[0] for ln in fn_lines),
+                    min(ln.bbox[1] for ln in fn_lines),
+                    max(ln.bbox[2] for ln in fn_lines),
+                    max(ln.bbox[3] for ln in fn_lines),
+                ),
+            )
+        )
+    return rest
+
+
 def _sort_blocks_reading_order(blocks: list[Block], lines: list[Line], img_w: int) -> list[Block]:
-    """Orden de lectura: por columnas reales detectadas (si hay varias) y dentro
-    de cada columna por y; si solo hay una columna, por y directamente."""
+    """Orden de lectura: cuerpo por columnas reales detectadas (si hay varias) y
+    dentro de cada columna por y; la región de nota al pie va SIEMPRE al final y
+    solo ordenada por y (nunca el sort de columnas dentro de la nota)."""
     boundaries = _detect_column_boundaries(lines, img_w)
+    foot_ids = {id(b) for b in blocks if any(ln.kind == "footnote" for ln in b.lines)}
+    rest = [b for b in blocks if id(b) not in foot_ids]
+    foot = [b for b in blocks if id(b) in foot_ids]
     if len(boundaries) <= 1:
-        return sorted(blocks, key=lambda b: b.bbox[1])
+        rest = sorted(rest, key=lambda b: b.bbox[1])
+    else:
 
-    def col_of(b: Block) -> int:
-        cx = (b.bbox[0] + b.bbox[2]) / 2
-        return sum(1 for bd in boundaries if cx > bd)
+        def col_of(b: Block) -> int:
+            cx = (b.bbox[0] + b.bbox[2]) / 2
+            return sum(1 for bd in boundaries if cx > bd)
 
-    return sorted(blocks, key=lambda b: (col_of(b), b.bbox[1]))
+        rest = sorted(rest, key=lambda b: (col_of(b), b.bbox[1]))
+    return rest + sorted(foot, key=lambda b: b.bbox[1])
 
 
 def build_layout(ocr: OcrPage, binary: np.ndarray | None = None, min_conf: float = 40.0) -> PageLayout:
@@ -381,6 +420,7 @@ def build_layout(ocr: OcrPage, binary: np.ndarray | None = None, min_conf: float
     morph_rules = detect_rules(binary, ocr.img_w, ocr.img_h, lines) if binary is not None else []
     rules = text_rules + morph_rules
     blocks = group_blocks([ln for ln in lines if ln.kind != "rule"])
+    blocks = _merge_footnote_block(blocks)
     for blk in blocks:
         blk.bold = sum(1 for ln in blk.lines if ln.bold) > len(blk.lines) / 2
     blocks = _sort_blocks_reading_order(blocks, lines, ocr.img_w)
