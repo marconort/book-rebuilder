@@ -1,10 +1,13 @@
 """Módulo 7 — control de calidad: umbrales de confianza y páginas a revisión.
 
 Si una página tiene confianza insuficiente, es preferible conservarla como
-imagen antes que generar texto incorrecto. Además, la acción "text" exige
-condiciones de SALIDA (auditoría externa, PR #2): 0 barras fuera de la zona
-de notas, recuento de palabras con estilo dentro del umbral y similitud de
-tokens contra el propio OCR de entrada.
+imagen antes que generar texto incorrecto. Las condiciones de SALIDA
+(auditoría externa, PR #2: barras fuera de la zona de notas, estilos de
+cuerpo por encima del umbral, similitud de tokens contra el propio OCR) ya NO
+tiran la página a imagen completa: se reparan IN SITU (las barras no
+confirmadas no se dibujan, los estilos excedentes se retiran) y la página
+se reconstruye como texto y se marca REVISAR. El fallback a imagen completa
+queda reservado a entrada irrecuperable (0 palabras o confianza media muy baja).
 """
 
 from __future__ import annotations
@@ -13,7 +16,7 @@ import re
 import unicodedata
 
 from .config import JobConfig
-from .layout import FOOTNOTE_ZONE_FRAC
+from .layout import FOOTNOTE_ZONE_FRAC, LOW_CONF_FLOOR
 from .model import OcrPage, PageInfo, PageLayout
 
 
@@ -63,7 +66,9 @@ def output_gate_failures(ocr: OcrPage, layout: PageLayout, cfg: JobConfig) -> li
     """Condiciones de SALIDA que la acción "text" debe cumplir por página.
 
     Devuelve la lista de fallos (vacía si la página puede reconstruirse como
-    texto vectorial sin defectos medibles).
+    texto vectorial sin defectos medibles). La referencia de tokens excluye las
+    palabras con confianza < LOW_CONF_FLOOR: son imposibles de colocar
+    (build_layout las descarta) y no miden la fidelidad de la colocación.
     """
     fails: list[str] = []
     foot_y = FOOTNOTE_ZONE_FRAC * layout.img_h
@@ -73,7 +78,7 @@ def output_gate_failures(ocr: OcrPage, layout: PageLayout, cfg: JobConfig) -> li
     styled = _styled_span_count(layout)
     if styled > cfg.out_max_styled_words:
         fails.append(f"{styled} spans con estilo en el cuerpo (umbral {cfg.out_max_styled_words})")
-    ref_tokens = [_token(w.text) for w in ocr.words if w.text.strip()]
+    ref_tokens = [_token(w.text) for w in ocr.words if w.text.strip() and w.conf >= LOW_CONF_FLOOR]
     out_tokens = [_token(w.text) for b in layout.blocks for ln in b.lines for w in ln.words if w.text.strip()]
     if ref_tokens:
         ratio = _ordered_token_ratio(ref_tokens, out_tokens)
@@ -82,14 +87,60 @@ def output_gate_failures(ocr: OcrPage, layout: PageLayout, cfg: JobConfig) -> li
     return fails
 
 
+def repair_output_gates(layout: PageLayout, cfg: JobConfig) -> list[str]:
+    """Repara IN SITU los fallos de salida reparables y devuelve notas REVISAR.
+
+    - Barras fuera de la zona de notas: se retiran del layout (una barra no
+      confirmada en zona de notas es una barra fabricada; nunca se dibuja).
+    - Estilos de cuerpo/título por encima del umbral: se conservan los
+      primeros ``out_max_styled_words`` runs con estilo y se quitan los demás
+      (un estilo falso es peor que ningún estilo; cabeceras/pies no se tocan).
+    El fallo de similitud de tokens no es reparable aquí (viene del OCR y del
+    refinado); solo se anota.
+    """
+    notes: list[str] = []
+    foot_y = FOOTNOTE_ZONE_FRAC * layout.img_h
+    bad_ids = {id(r) for r in layout.rules if (r.bbox[1] + r.bbox[3]) / 2 < foot_y}
+    if bad_ids:
+        n = len(bad_ids)
+        layout.rules = [r for r in layout.rules if id(r) not in bad_ids]
+        notes.append(
+            f"REVISAR: {n} barra(s) fuera de la zona de notas retirada(s) (no se dibujan barras no confirmadas)"
+        )
+    styled = _styled_span_count(layout)
+    if styled > cfg.out_max_styled_words:
+        budget = cfg.out_max_styled_words
+        for b in layout.blocks:
+            for ln in b.lines:
+                if ln.kind not in ("body", "title"):
+                    continue
+                prev_styled = False
+                for w in ln.words:
+                    is_styled = w.bold or w.italic
+                    if is_styled and not prev_styled:
+                        budget -= 1
+                    if is_styled and budget < 0:
+                        w.bold = False
+                        w.italic = False
+                    prev_styled = is_styled
+        notes.append(
+            f"REVISAR: {styled} spans con estilo en el cuerpo superaban el umbral "
+            f"{cfg.out_max_styled_words}; se conservan {cfg.out_max_styled_words} y se quitan los estilos dudosos"
+        )
+    return notes
+
+
 def evaluate_page(
     ocr: OcrPage, info: PageInfo, cfg: JobConfig, layout: PageLayout | None = None
 ) -> tuple[str, list[str]]:
     """Decide la acción para una página: 'text', 'image_fallback' o 'blank'.
 
     Devuelve (acción, notas). Las notas que empiezan por 'REVISAR' marcan la
-    página para el informe final. Si se pasa ``layout``, la acción "text"
-    exige además las condiciones de salida de ``output_gate_failures``.
+    página para el informe final. Si se pasa ``layout``, los fallos de las
+    condiciones de salida de ``output_gate_failures`` se reparan in situ con
+    ``repair_output_gates`` y la página se reconstruye como texto igualmente
+    (marcada REVISAR): el fallback a imagen completa queda solo para entrada
+    irrecuperable (0 palabras o confianza media bajo el umbral).
     """
     if info.is_blank:
         return "blank", []
@@ -113,8 +164,8 @@ def evaluate_page(
     if layout is not None:
         fails = output_gate_failures(ocr, layout, cfg)
         if fails:
-            notes.append(
-                "REVISAR: condiciones de salida no cumplidas (" + "; ".join(fails) + "); página conservada como imagen"
-            )
-            return "image_fallback", notes
+            notes.extend(repair_output_gates(layout, cfg))
+            for f in fails:
+                if "tokens" in f:
+                    notes.append(f"REVISAR: {f}; la página se reconstruye como texto y se marca para revisión")
     return "text", notes

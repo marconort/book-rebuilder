@@ -36,7 +36,8 @@ _ITALIC_SLOPE_REL = 0.25
 _ITALIC_MIN_WORD_H = 5
 FOOTNOTE_ZONE_FRAC = 0.80
 _FOOTNOTE_SIZE_RATIO = 0.9
-_LOW_CONF_FLOOR = 5.0
+LOW_CONF_FLOOR = 5.0
+_LOW_CONF_FLOOR = LOW_CONF_FLOOR  # alias interno
 
 
 def _is_rule_text(text: str) -> bool:

@@ -1,8 +1,12 @@
 """Tests del gating de salida de evaluate_page (condiciones de SALIDA, PR #2).
 
-La acción "text" exige, por página: 0 barras fuera de la zona de notas,
+La acción "text" vigila, por página: 0 barras fuera de la zona de notas,
 recuento de palabras con estilo dentro del umbral y similitud de tokens
-contra el propio OCR de entrada. Si no se cumplen -> image_fallback + REVISAR.
+contra el propio OCR de entrada. Si no se cumplen, NO se tira la página a
+imagen completa: los fallos reparables se reparan in situ (barras retiradas,
+estilos excedentes quitados) y la página se reconstruye como texto marcada
+REVISAR. El fallback a imagen queda para entrada irrecuperable (0 palabras o
+confianza media baja).
 """
 
 from __future__ import annotations
@@ -89,12 +93,13 @@ def test_normal_page_is_text():
     assert action == "text"
 
 
-def test_bar_outside_footnote_zone_forces_fallback():
+def test_bar_outside_footnote_zone_is_removed_not_fallback():
     cfg = _cfg()
     words = _body_words(100)
-    layout = _layout(words, rules=[_rule(500)])
+    layout = _layout(words, rules=[_rule(500), _rule(1200)])
     action, notes = evaluate_page(_ocr(words), _info(), cfg, layout)
-    assert action == "image_fallback"
+    assert action == "text"
+    assert len(layout.rules) == 1 and layout.rules[0].bbox[1] == 1200.0
     assert any("barra" in n and "REVISAR" in n for n in notes)
 
 
@@ -122,13 +127,16 @@ def _multi_line_layout(n_lines: int, styled_lines: int) -> PageLayout:
     )
 
 
-def test_too_many_styled_spans_forces_fallback():
+def test_too_many_styled_spans_are_cleaned_not_fallback():
     cfg = _cfg()
     layout = _multi_line_layout(30, styled_lines=25)
     ocr_words = [w for b in layout.blocks for ln in b.lines for w in ln.words]
     action, notes = evaluate_page(_ocr(ocr_words), _info(), cfg, layout)
-    assert action == "image_fallback"
-    assert any("estilo" in n for n in notes)
+    assert action == "text"
+    from bookrebuilder.core.quality import _styled_span_count
+
+    assert _styled_span_count(layout) <= cfg.out_max_styled_words
+    assert any("estilo" in n and "REVISAR" in n for n in notes)
 
 
 def test_few_styled_spans_allowed():
@@ -139,13 +147,23 @@ def test_few_styled_spans_allowed():
     assert fails == []
 
 
-def test_low_token_similarity_forces_fallback():
+def test_low_token_similarity_is_review_note_not_fallback():
     cfg = _cfg()
     ocr_words = _body_words(100)
     layout_words = ocr_words[:60]
     action, notes = evaluate_page(_ocr(ocr_words), _info(), cfg, _layout(layout_words))
-    assert action == "image_fallback"
-    assert any("tokens" in n for n in notes)
+    assert action == "text"
+    assert any("tokens" in n and "REVISAR" in n for n in notes)
+
+
+def test_unplaceable_words_below_floor_not_counted_in_token_ref():
+    """Palabras con conf < LOW_CONF_FLOOR no pueden colocarse (build_layout las
+    descarta): no deben hundir la similitud de tokens ni provocar fallback."""
+    cfg = _cfg()
+    words = _body_words(100) + [_word(f"basura{i}", conf=1.0, x0=i * 60) for i in range(10)]
+    action, notes = evaluate_page(_ocr(words), _info(), cfg, _layout(_body_words(100)))
+    assert action == "text"
+    assert not any("tokens" in n for n in notes)
 
 
 def test_header_and_footnote_words_not_counted_as_body_styles():
