@@ -135,7 +135,7 @@ entre ellos para que el texto siga siendo buscable.
   apalancas: `-j` (workers = núcleos), `--ocr-dpi`, limpieza/figuras a resolución nativa.
   No reescribir en Rust salvo un módulo puntual vía PyO3 si el perfil lo demuestra.
 
-## 10. Estado actual (última actualización: pasos 0-5 + Tarea 5 + justificación, PR #2 §5-8)
+## 10. Estado actual (última actualización: pasos 0-5 + Tarea 5 + justificación + 3 hotfixes post-prueba7, PR #1)
 
 Pasos 0-3 aplicados sobre la segunda auditoría (PR #2, `EVALUACION_EXTERNA.md` §5-8 + Apéndice B),
 un commit por paso con suite verde: Paso 0 fixture `tests/verificar_salida.py` (Apéndice B v2
@@ -161,8 +161,26 @@ que lo contradigan son excepciones justificadas (región a imagen), nunca se fue
 Justificación: las líneas de cuerpo que llegan al borde derecho común (percentil 90 de x1)
 se colocan palabra a palabra en sus x OCR originales (placement=word sin width-fit), así el
 borde derecho queda recto como en el original; las líneas finales de párrafo usan colocación
-de línea con espacios reales entre spans. low_ratio alto pasa a nota REVISAR (no fallback).
-La CLI escribe un sidecar <salida>.informe.txt con las notas por página para diagnóstico.
+de línea con espacios reales entre spans. **Guardia anti-soldadura (R2)**: la colocación palabra
+a palabra SOLO se usa si cada palabra renderizada cabe en el hueco hasta la x0 de la siguiente
+con margen >= medio espacio (`_word_gaps_ok`); si no, la línea se coloca completa con espacios
+reales, porque si la fuente es más ancha que los huecos del OCR el extractor suelda tokens
+('fueronnuestrohogar') y el PDF deja de ser buscable. low_ratio alto pasa a nota REVISAR
+(no fallback). La CLI escribe un sidecar <salida>.informe.txt con las notas por página.
+
+Hotfixes post-prueba7 (eval. externa: p2/p6/p8 en fallback a imagen pese a OCR sano, y
+p3/p4/p5/p7 con 66-76 % de tokens por soldadura):
+- **Puertas de SALIDA reparan in situ, nunca tiran la página a imagen completa**
+  (`quality.repair_output_gates`): barras fuera de la zona de notas se RETIRAN del layout (nunca
+  se dibujan barras no confirmadas), estilos de cuerpo sobre el umbral se quitan conservando los
+  primeros N runs, similitud de tokens baja -> solo nota REVISAR. La referencia de tokens excluye
+  palabras con conf < `LOW_CONF_FLOOR` (imposibles de colocar). El fallback a imagen completa
+  queda solo para entrada irrecuperable (0 palabras o confianza media < umbral) o >90 % de líneas
+  en fallback de región. La página siempre se reconstruye como texto y queda marcada REVISAR.
+- **`_place_block_reflow` devuelve bool**: `insert_textbox` con retorno < 0 no dibuja NADA y la
+  simulación de `_wrap_height` no coincide con el ajuste real; ahora se reintenta reduciendo fs
+  y, si aun así no cabe, `rebuild_page` coloca las líneas del bloque una a una (antes un bloque
+  con una línea de geometría rota podía quedar en 0 palabras).
 
 Rama `vibe/bookrebuilder-fase2-fe9118`, PR #1 (borrador) en github.com/marconort/book-rebuilder.
 Base: `7da8947` (soporte entrada ocrmypdf). Tras la auditoría externa (rama
