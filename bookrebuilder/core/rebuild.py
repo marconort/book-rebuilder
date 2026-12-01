@@ -98,20 +98,23 @@ def _line_spans(words):
 
 
 def _word_gaps_ok(img: PageImage, spans, cache: FontCache, fontset: FontSet, fs: float) -> bool:
-    """True si cada palabra renderizada cabe en el hueco hasta la x0 de la
-    siguiente con un margen de al menos medio espacio. Si no cabe, el extractor
-    de texto suelda los tokens vecinos (R2: 'fueronnuestrohogar') y el PDF deja
-    de ser buscable; en ese caso conviene colocar la línea completa con espacios
-    reales."""
+    """True si cada palabra renderizada no solapa a la siguiente más allá de un
+    pequeño margen (~5 % del tamaño de fuente, p. ej. -0,9 pt a 18 pt): un
+    solape leve es invisible y conserva la justificación. Si el solape es
+    grande (la fuente elegida es mucho más ancha que la del escaneo), los
+    glifos chocarían visiblemente y conviene colocar la línea completa con
+    espacios reales. La soldadura de tokens en la extracción NO depende de este
+    hueco: en modo palabra cada palabra se inserta con un espacio final real
+    ('palabra '), así el extractor siempre separa tokens (medido: sin espacio
+    se suelda hasta con hueco de +0,5 pt; con espacio final, no se suelda ni
+    con solape)."""
     words = [w for _, span_words in spans for w in span_words]
     widths: list[float] = []
-    space_w = 0.0
     for (bold, italic), span_words in spans:
         file = fontset.file_for(bold=bold, italic=italic)
         font, _, _ = cache.entry(file, bold, italic)
-        space_w = max(space_w, font.text_length(" ", fontsize=fs))
         widths.extend(font.text_length(w.text, fontsize=fs) for w in span_words)
-    min_gap = max(0.5 * space_w, 0.75)
+    min_gap = max(-0.05 * fs, -1.0)
     for i in range(len(words) - 1):
         gap = img.x_pt(words[i + 1].x0) - (img.x_pt(words[i].x0) + widths[i])
         if gap < min_gap:
@@ -137,9 +140,11 @@ def _place_line(
     Las líneas de cuerpo "llenas" (su x1 llega al borde derecho común) se colocan
     palabra a palabra en sus x OCR originales: así se imita la justificación del
     original (los huecos entre palabras ya vienen ensanchados en el escaneo).
-    PERO solo si cada palabra renderizada cabe en el hueco hasta la siguiente
-    (_word_gaps_ok): si la fuente es más ancha que los huecos del OCR, la
-    extracción suelda tokens y se usa la colocación de línea con espacios reales.
+    PERO solo si ninguna palabra solapa a la siguiente más de un pequeño margen
+    (_word_gaps_ok, ~5 % del tamaño de fuente): si la fuente elegida es mucho más
+    ancha que la del escaneo se usa la colocación de línea con espacios reales.
+    En modo palabra cada palabra se inserta con un espacio final real, así la
+    extracción separa siempre los tokens aunque haya solape leve (R2).
     """
     words = line.words
     if not words or not "".join(w.text for w in words).strip():
@@ -173,7 +178,7 @@ def _place_line(
             for w in span_words:
                 page.insert_text(
                     (img.x_pt(w.x0), base_pt),
-                    w.text,
+                    w.text + " ",
                     fontname=alias,
                     fontfile=fontfile,
                     fontsize=fs,
