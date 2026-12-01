@@ -104,6 +104,7 @@ def _place_line(
     cache: FontCache,
     placement: str,
     body_fs_pt: float = 0.0,
+    justify_right_px: float = 0.0,
 ) -> None:
     """Dibuja una línea como texto vectorial en su posición original.
 
@@ -111,10 +112,20 @@ def _place_line(
     evitar ruido de tamaño línea a línea; los títulos sí ajustan por anchura.
     Cada tramo (span) con estilo propio (negrita/cursiva) se dibuja en la x de
     su primera palabra, lo que conserva las cursivas/negritas incrustadas.
+    Las líneas de cuerpo "llenas" (su x1 llega al borde derecho común) se colocan
+    palabra a palabra en sus x OCR originales: así se imita la justificación del
+    original (los huecos entre palabras ya vienen ensanchados en el escaneo).
     """
     words = line.words
     if not words or not "".join(w.text for w in words).strip():
         return
+    if (
+        line.kind in _BODY_KINDS
+        and justify_right_px > 0
+        and len(words) >= 4
+        and line.bbox[2] >= justify_right_px - 0.02 * img.w
+    ):
+        placement = "word"
     fontset = cache.set_for(line, cache.headings)
     base_pt = img.y_pt(line.baseline_px)
     if line.kind in _BODY_KINDS and body_fs_pt > 0:
@@ -372,6 +383,10 @@ def rebuild_page(
         page.draw_rect(img.rect_pt(rule.bbox), color=None, fill=(0, 0, 0))
 
     body_fs_pt = layout.body_font_px * img.sy if layout.body_font_px > 0 else 0.0
+    # borde derecho común del cuerpo (percentil 90 de los x1 de líneas con >= 5 palabras):
+    # las líneas que llegan ahí están justificadas en el original
+    x1s = [ln.bbox[2] for b in layout.blocks for ln in b.lines if ln.kind in _BODY_KINDS and len(ln.words) >= 5]
+    justify_right_px = float(np.percentile(x1s, 90)) if x1s else 0.0
     n_lines = 0
     for block in layout.blocks:
         if _block_mostly_inside_figure(block, fig_rects):
@@ -387,7 +402,9 @@ def rebuild_page(
                 elif _in_fallback(line, fallback_regions):
                     pass
                 else:
-                    _place_line(page, img, line, cache, cfg.placement, body_fs_pt=body_fs_pt)
+                    _place_line(
+                        page, img, line, cache, cfg.placement, body_fs_pt=body_fs_pt, justify_right_px=justify_right_px
+                    )
                 n_lines += 1
 
     return PageResult(

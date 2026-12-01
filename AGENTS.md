@@ -135,7 +135,7 @@ entre ellos para que el texto siga siendo buscable.
   apalancas: `-j` (workers = núcleos), `--ocr-dpi`, limpieza/figuras a resolución nativa.
   No reescribir en Rust salvo un módulo puntual vía PyO3 si el perfil lo demuestra.
 
-## 10. Estado actual (última actualización: pasos 0-5 + Tarea 5 (modelo de documento), PR #2 §5-8)
+## 10. Estado actual (última actualización: pasos 0-5 + Tarea 5 + justificación, PR #2 §5-8)
 
 Pasos 0-3 aplicados sobre la segunda auditoría (PR #2, `EVALUACION_EXTERNA.md` §5-8 + Apéndice B),
 un commit por paso con suite verde: Paso 0 fixture `tests/verificar_salida.py` (Apéndice B v2
@@ -158,6 +158,11 @@ la clasificación y caja de texto común (márgenes, en fracciones de página); 
 aceptan por POSICIÓN (zona de notas y > 80 %, dentro de la caja, encima de un bloque de letra
 menor) además de por densidad/aislamiento. El modelo registra su propia confianza y las páginas
 que lo contradigan son excepciones justificadas (región a imagen), nunca se fuerza la plantilla.
+Justificación: las líneas de cuerpo que llegan al borde derecho común (percentil 90 de x1)
+se colocan palabra a palabra en sus x OCR originales (placement=word sin width-fit), así el
+borde derecho queda recto como en el original; las líneas finales de párrafo usan colocación
+de línea con espacios reales entre spans. low_ratio alto pasa a nota REVISAR (no fallback).
+La CLI escribe un sidecar <salida>.informe.txt con las notas por página para diagnóstico.
 
 Rama `vibe/bookrebuilder-fase2-fe9118`, PR #1 (borrador) en github.com/marconort/book-rebuilder.
 Base: `7da8947` (soporte entrada ocrmypdf). Tras la auditoría externa (rama

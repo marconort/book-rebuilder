@@ -105,9 +105,9 @@ def evaluate_page(
         return "image_fallback", notes
     if low_ratio > cfg.page_low_conf_ratio:
         notes.append(
-            f"REVISAR: {low_ratio:.0%} de palabras con confianza < {cfg.min_word_conf:.0f}; página conservada como imagen"
+            f"REVISAR: {low_ratio:.0%} de palabras con confianza < {cfg.min_word_conf:.0f} "
+            f"(umbral {cfg.page_low_conf_ratio:.0%}); se reconstruye como texto y se marca para revisión"
         )
-        return "image_fallback", notes
     if mean < cfg.page_min_conf + 10:
         notes.append(f"confianza media baja ({mean:.1f})")
     if layout is not None:

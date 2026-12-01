@@ -156,3 +156,13 @@ def test_header_and_footnote_words_not_counted_as_body_styles():
     hdr = Line(words=header_words, bbox=(0, 30, 800, 55), font_px=20.0, kind="header")
     layout.blocks.append(Block(lines=[hdr], bbox=hdr.bbox))
     assert output_gate_failures(_ocr(body + header_words), layout, cfg) == []
+
+
+def test_low_conf_ratio_is_review_note_not_fallback():
+    """low_ratio alto con confianza media sana -> se reconstruye como texto y se
+    marca REVISAR (Tarea 6: marcar para revisión, no silenciar ni tirar la página)."""
+    cfg = _cfg()
+    words = [_word(f"bien{i}", conf=95.0) for i in range(12)] + [_word(f"dudoso{i}", conf=39.0) for i in range(8)]
+    action, notes = evaluate_page(_ocr(words), _info(), cfg, _layout(words))
+    assert action == "text"
+    assert any("REVISAR" in n and "confianza" in n for n in notes)

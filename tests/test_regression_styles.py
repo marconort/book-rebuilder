@@ -86,3 +86,40 @@ def test_e2e_extracted_tokens_match_ocr_words(scanned_pdf, tmp_path):
         out_tokens = set(dst[0].get_text().split())
     common = orig_tokens & out_tokens
     assert len(common) >= 0.5 * len(orig_tokens), "la mayoría de palabras del original deberían ser buscables"
+
+
+def test_justified_body_line_places_words_at_original_x():
+    """Una línea de cuerpo que llega al borde derecho común se coloca palabra a
+    palabra en sus x OCR (imita la justificación del original); una línea corta
+    sigue en colocación de línea y el texto sigue siendo buscable."""
+    fs = resolve_font_set("DejaVu Serif")
+    assert fs.regular is not None
+    cache = FontCache(fs)
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    img = PageImage(img=np.zeros((3508, 2480, 3), np.uint8), sx=72 / 300, sy=72 / 300, dpi=300.0)
+    font = pymupdf.Font(fontfile=str(fs.regular))
+    words = []
+    x = 300.0
+    for t in ("linea", "de", "texto", "justificado"):
+        w_px = font.text_length(t, fontsize=12.0) / img.sx
+        words.append(RawWord(text=t, x0=int(x), y0=400, x1=int(x + w_px), y1=440, conf=95))
+        x += w_px + 50  # hueco de ~12pt entre palabras (justificación del original)
+    line = Line(words=words, bbox=(300, 400, int(x), 440), font_px=40, baseline_px=435)
+    _place_line(page, img, line, cache, "line", body_fs_pt=12.0, justify_right_px=line.bbox[2])
+    got = {w[4]: w[0] for w in page.get_text("words")}
+    for w in words:
+        assert w.text in got, f"{w.text!r} no está como token aparte: {list(got)}"
+        assert abs(got[w.text] - w.x0 * img.sx) < 1.5, f"{w.text!r} no placed en su x original"
+    # línea corta (no llega al borde derecho): colocación de línea, tokens separados
+    short = [
+        RawWord(text="fin", x0=300, y0=500, x1=340, y1=540, conf=95),
+        RawWord(text="de", x0=360, y0=500, x1=390, y1=540, conf=95),
+        RawWord(text="parrafo.", x0=410, y0=500, x1=500, y1=540, conf=95),
+    ]
+    line2 = Line(words=short, bbox=(300, 500, 500, 540), font_px=40, baseline_px=535)
+    _place_line(page, img, line2, cache, "line", body_fs_pt=12.0, justify_right_px=750.0)
+    tokens = page.get_text().split()
+    for t in ("fin", "de", "parrafo."):
+        assert t in tokens, f"{t!r} no aparece como token separado en {tokens!r}"
+    doc.close()

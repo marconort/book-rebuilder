@@ -267,6 +267,15 @@ def main(argv: list[str] | None = None) -> int:
 
     print()
     print(report.to_text())
+    try:
+        sidecar = cfg.output_path.with_name(cfg.output_path.stem + ".informe.txt")
+        lines = [report.to_text(), "", "Notas por página:"]
+        for r in report.page_results:
+            if r.notes:
+                lines.append(f"  p{r.index + 1} [{r.action}]: " + " | ".join(r.notes))
+        sidecar.write_text("\n".join(lines), encoding="utf-8")
+    except OSError:
+        pass
     if args.preview:
         out_dir = (
             Path(cfg.resolved().output_path)
