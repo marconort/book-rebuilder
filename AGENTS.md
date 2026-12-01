@@ -133,9 +133,16 @@ entre ellos para que el texto siga siendo buscable.
   apalancas: `-j` (workers = núcleos), `--ocr-dpi`, limpieza/figuras a resolución nativa.
   No reescribir en Rust salvo un módulo puntual vía PyO3 si el perfil lo demuestra.
 
-## 10. Estado actual (última actualización: commit `cd8fd79` + fixes posteriores)
+## 10. Estado actual (última actualización: fixes H1-H6 sobre `7da8947`)
 
 Rama `vibe/bookrebuilder-fase2-fe9118`, PR #1 (borrador) en github.com/marconort/book-rebuilder.
+Base: `7da8947` (soporte entrada ocrmypdf). Tras la auditoría externa (rama
+`vibe/informe-evaluacion-externa-a89b75`, doc `EVALUACION_EXTERNA.md`) se aplicaron los fixes
+H1-H6 uno a uno con batería (37 tests + ruff): H4 (no filetes falsos, invariante nº gráficos
+resultado <= original), H2/H3 (cursiva por palabra >=5 letras, delta 0,25/abs 0,22; estilos de
+línea propagados a sus palabras), H6/H1 (re-OCR aceptado sólo si mejora confianza y supera umbral;
+`ok` usado para fallback), H5 (columnas sólo con líneas de cuerpo/título). Batería de evaluación
+en `examples/evaluate.py` (métricas §1: geometría, tokens, estilos, encabezados, filete/nota).
 
 Implementado y verificado (32 tests en verde, `ruff` limpio):
 
