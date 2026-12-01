@@ -126,6 +126,8 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
 
     src = pymupdf.open(src_path)
     out = pymupdf.open()
+    prev_mupdf_errors = pymupdf.TOOLS.mupdf_display_errors()
+    pymupdf.TOOLS.mupdf_display_errors(False)
     try:
         out.set_metadata({k: v for k, v in (src.metadata or {}).items() if v})
         infos = analyze_document(src)
@@ -289,6 +291,8 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                         mean_conf=ocr.mean_conf,
                         notes=notes,
                     )
+                if w_info.has_ocr_layer:
+                    res.notes.append("tenía capa OCR invisible (p. ej. ocrmypdf): reconstruida como texto vectorial")
                 results.append(res)
 
         _progress(progress_cb, "guardado", total, total, "Guardando PDF de salida")
@@ -302,6 +306,7 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                 os.unlink(tmp_name)
             raise
     finally:
+        pymupdf.TOOLS.mupdf_display_errors(prev_mupdf_errors)
         out.close()
         src.close()
 

@@ -32,12 +32,28 @@ def _classify_color(pix: pymupdf.Pixmap) -> str:
     return "bn" if frac_extreme > 0.02 and float(gray.std()) > 40 else "grises"
 
 
+def _has_visible_text(page: pymupdf.Page) -> bool:
+    """Devuelve True si la página tiene texto visible (render mode != 3).
+
+    Las capas OCR invisibles de otras herramientas (p. ej. ocrmypdf) usan el
+    render mode 3: son texto para el extractor pero no son texto digital real;
+    la página sigue siendo un escaneo y debe reconstruirse, no copiarse.
+    """
+    try:
+        trace = page.get_texttrace()
+    except Exception:
+        return True
+    return any(span["type"] != 3 and span["chars"] for span in trace)
+
+
 def analyze_page(doc: pymupdf.Document, index: int) -> PageInfo:
     """Analiza la página ``index`` (0-based) del documento."""
     page = doc[index]
     rect = page.rect
     words = page.get_text("words")
     has_text = len(words) > 0
+    has_visible = has_text and _has_visible_text(page)
+    has_ocr_layer = has_text and not has_visible
 
     image_dpi = None
     best_area = 0.0
@@ -74,7 +90,8 @@ def analyze_page(doc: pymupdf.Document, index: int) -> PageInfo:
         width_pt=rect.width,
         height_pt=rect.height,
         rotation=page.rotation,
-        has_digital_text=has_text,
+        has_digital_text=has_visible,
+        has_ocr_layer=has_ocr_layer,
         is_blank=is_blank,
         color_mode=color_mode,
         image_dpi=image_dpi,

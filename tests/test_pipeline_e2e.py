@@ -86,3 +86,70 @@ def test_e2e_pages_subset(scanned_pdf, tmp_path):
     with pymupdf.open(out_pdf) as dst:
         assert dst.page_count == 3
         assert "Segunda" in dst[1].get_text()
+
+
+def _add_invisible_ocr_layer(scan_pdf, dst_path):
+    """Simula la capa de texto invisible de ocrmypdf (render mode 3) sobre el escaneo."""
+    src = pymupdf.open(scan_pdf)
+    out = pymupdf.open()
+    out.insert_pdf(src)
+    src.close()
+    for page in out:
+        page.insert_text((72.0, 120.0), "capa invisible uno", render_mode=3)
+        page.insert_text((72.0, 140.0), "capa invisible dos", render_mode=3)
+    out.save(str(dst_path))
+    out.close()
+
+
+def test_analyzer_invisible_layer_is_not_digital_text(scanned_pdf, tmp_path):
+    scan_pdf, _ = scanned_pdf
+    from bookrebuilder.core.pdf_analyzer import analyze_page
+
+    with pymupdf.open(scan_pdf) as doc:
+        info = analyze_page(doc, 0)
+    assert not info.has_digital_text
+    assert not info.has_ocr_layer
+
+    layered = tmp_path / "con-ocrmypdf.pdf"
+    _add_invisible_ocr_layer(scan_pdf, layered)
+    with pymupdf.open(layered) as doc:
+        info = analyze_page(doc, 0)
+    assert not info.has_digital_text, "la capa invisible NO es texto digital real"
+    assert info.has_ocr_layer, "debe detectarse como capa OCR de otra herramienta"
+
+    with pymupdf.open(layered) as doc:
+        doc[0].insert_text((72.0, 200.0), "texto visible", render_mode=0)
+        info = analyze_page(doc, 0)
+    assert info.has_digital_text, "el texto visible sí cuenta como texto digital"
+
+
+def test_e2e_ocrmypdf_input_is_rebuilt(scanned_pdf, tmp_path):
+    scan_pdf, _ = scanned_pdf
+    layered = tmp_path / "con-ocrmypdf.pdf"
+    out_pdf = tmp_path / "reconstruido.pdf"
+    _add_invisible_ocr_layer(scan_pdf, layered)
+
+    cfg = JobConfig(
+        input_path=layered,
+        output_path=out_pdf,
+        language="spa",
+        engine="auto",
+        font="DejaVu Serif",
+        mode="balanced",
+        pages={1, 2, 3},
+        workers=2,
+        overwrite=True,
+    )
+    report = run_job(cfg)
+
+    assert report.pages_copied == 0, "ninguna página debe copiarse por 'ya tenía texto'"
+    assert report.pages_rebuilt >= 1, "el escaneo con capa invisible debe reconstruirse"
+    assert report.dst_bytes < report.src_bytes, "la reconstrucción debe reducir el peso"
+
+    with pymupdf.open(out_pdf) as dst:
+        page0_text = dst[0].get_text()
+        assert "capa invisible" not in page0_text, "la capa invisible original no debe persistir"
+        words = dst[0].get_text("words")
+        assert words, "la página reconstruida debe tener texto seleccionable"
+    notes = [n for r in report.page_results for n in r.notes if "ocrmypdf" in n]
+    assert notes, "el informe debe anotar que la capa invisible fue sustituida"

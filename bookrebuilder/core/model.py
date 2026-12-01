@@ -120,6 +120,7 @@ class PageInfo:
     image_dpi: float | None
     image_covers_page: bool
     ink_fraction: float
+    has_ocr_layer: bool = False
 
 
 @dataclass
