@@ -297,3 +297,44 @@ def test_footnote_y_order_even_in_two_column_body():
     ys = [ln.bbox[1] for ln in fn_blocks[0].lines]
     assert ys == sorted(ys) and ys[0] < 700, f"orden por y dentro de la nota: {ys}"
     assert layout.blocks[-1] is fn_blocks[0]
+
+
+def test_mark_bold_real_bold_word_not_short_noise():
+    """La negrita real (palabra larga y densa) se detecta; una palabra corta
+    gruesa ('de') es ruido de escaneo y NO se marca (len >= 6 + contraste de relleno)."""
+    import cv2
+    import numpy as np
+
+    from bookrebuilder.core.layout import group_lines, mark_bold
+
+    binary = np.zeros((240, 900), np.uint8)
+
+    def put(text, x, y, thick):
+        cv2.putText(binary, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 1.0, 255, thick)
+        tw, th = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 1.0, thick)[0]
+        return RawWord(text=text, x0=x, y0=y - th, x1=x + tw, y1=y + 5, conf=95.0)
+
+    words = []
+    x = 50
+    for text, thick in (("texto", 2), ("normal", 2), ("de", 5), ("prueba", 2)):
+        w = put(text, x, 100, thick)
+        words.append(w)
+        x += w.w + 18
+    x = 50
+    for text, thick in (("muy", 2), ("importante", 5)):
+        w = put(text, x, 170, thick)
+        words.append(w)
+        x += w.w + 18
+    # la negrita real engrosa los glifos de verdad: dilatar el recorte de la palabra
+    imp = next(w for w in words if w.text == "importante")
+    crop = binary[imp.y0 : imp.y1, imp.x0 : imp.x1]
+    binary[imp.y0 : imp.y1, imp.x0 : imp.x1] = cv2.dilate(crop, np.ones((5, 5), np.uint8))
+    lines = group_lines(words)
+    mark_bold(lines, binary, body_font_px=30.0)
+    by_text: dict[str, list[bool]] = {}
+    for ln in lines:
+        for w in ln.words:
+            by_text.setdefault(w.text, []).append(w.bold)
+    assert by_text["importante"] == [True], "palabra larga en negrita real -> bold"
+    assert by_text["de"] == [False], "palabra corta gruesa (ruido) -> no bold"
+    assert by_text["texto"] == [False] and by_text["normal"] == [False] and by_text["prueba"] == [False]

@@ -85,7 +85,12 @@ def whiten_background(gray: np.ndarray) -> np.ndarray:
 
 
 def clean_image(img: np.ndarray, deskew: bool = True) -> CleanedPage:
-    """Limpia una imagen de página (BGR o gris) para OCR y detección de figuras."""
+    """Limpia una imagen de página (BGR o gris) para OCR y detección de figuras.
+
+    Todo (gray para OCR, color para figuras/fallback, binary para filetes y
+    estilos) queda en el MISMO marco deskew: así el texto reconstruido sale recto
+    y con los márgenes del libro, no con la inclinación del escaneo.
+    """
     gray0 = to_gray(img)
     color0 = to_color(img)
     angle = estimate_skew(gray0) if deskew else 0.0

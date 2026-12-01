@@ -27,7 +27,9 @@ _WORD_HEIGHT_FACTOR = 0.75
 _LINE_HEIGHT_FACTOR = 0.72
 _BOLD_FACTOR_PAGE = 1.50
 _BOLD_FACTOR_LINE = 1.40
-_BOLD_MIN_WORD_LEN = 4
+_BOLD_FILL_FACTOR = 1.25
+_BOLD_MIN_WORD_LEN = 6
+_BOLD_MIN_H_FRAC = 0.6
 _TITLE_RATIO = 1.35
 _ITALIC_SLOPE_MIN = 0.45
 _ITALIC_SLOPE_REL = 0.25
@@ -157,23 +159,44 @@ def _stroke_ratio(binary: np.ndarray, bbox) -> float:
     return float(dist[ink].mean()) / h
 
 
+def _ink_fill(binary: np.ndarray, bbox) -> float:
+    """Fracción de tinta dentro del bbox de la palabra (densidad de negro)."""
+    x0, y0, x1, y1 = (int(v) for v in bbox)
+    x0, y0 = max(0, x0), max(0, y0)
+    x1 = min(binary.shape[1], x1)
+    y1 = min(binary.shape[0], y1)
+    crop = binary[y0:y1, x0:x1]
+    if crop.size == 0:
+        return 0.0
+    return float((crop > 0).mean())
+
+
 def mark_bold(lines: list[Line], binary: np.ndarray | None, body_font_px: float = 0.0) -> None:
     """Marca en negrita palabras con trazo claramente más grueso que la mediana
-    de página Y que la mediana de su propia línea (doble contraste, umbrales
-    estrictos) para no marcar texto plano con ruido de escaneo. La línea hereda
-    la mayoría."""
+    de página Y que la mediana de su propia línea (doble contraste de trazo),
+    con relleno de tinta claramente mayor que el de su línea, palabras de
+    >= 6 letras y altura >= 60 % del cuerpo: en escaneos ruidosos las palabras
+    cortas ('de', 'como') falsean por la anatomía de las letras. La línea
+    hereda la mayoría."""
     if binary is None:
         return
-    ratios = [(ln, w, _stroke_ratio(binary, (w.x0, w.y0, w.x1, w.y1))) for ln in lines for w in ln.words]
-    valid = [r for _, _, r in ratios if r > 0]
+    ratios = [
+        (ln, w, _stroke_ratio(binary, (w.x0, w.y0, w.x1, w.y1)), _ink_fill(binary, (w.x0, w.y0, w.x1, w.y1)))
+        for ln in lines
+        for w in ln.words
+    ]
+    valid = [r for _, _, r, _ in ratios if r > 0]
     if not valid:
         return
     page_med = median(valid)
-    min_h = 0.5 * body_font_px if body_font_px > 0 else _ITALIC_MIN_WORD_H
+    page_fill_med = median([f for _, _, r, f in ratios if r > 0])
+    min_h = _BOLD_MIN_H_FRAC * body_font_px if body_font_px > 0 else _ITALIC_MIN_WORD_H
     for ln in lines:
-        line_ratios = [r for l2, w2, r in ratios if l2 is ln and r > 0]
+        line_ratios = [r for l2, _, r, _ in ratios if l2 is ln and r > 0]
+        line_fills = [f for l2, _, r, f in ratios if l2 is ln and r > 0]
         line_med = median(line_ratios) if line_ratios else page_med
-        for l2, w, r in ratios:
+        line_fill_med = median(line_fills) if line_fills else page_fill_med
+        for l2, w, r, f in ratios:
             if l2 is not ln or r <= 0:
                 continue
             if (
@@ -181,6 +204,7 @@ def mark_bold(lines: list[Line], binary: np.ndarray | None, body_font_px: float 
                 and w.h >= min_h
                 and r > page_med * _BOLD_FACTOR_PAGE
                 and r > line_med * _BOLD_FACTOR_LINE
+                and f > line_fill_med * _BOLD_FILL_FACTOR
             ):
                 w.bold = True
         n_bold = sum(1 for w in ln.words if w.bold)
