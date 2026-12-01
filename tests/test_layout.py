@@ -205,3 +205,34 @@ def test_detect_rules_text_serifs_not_rules():
     lines = [Line(words=[_word("parrafo de texto", 100, 290, 500, 360)], bbox=(100, 290, 500, 360))]
     rules = detect_rules(binary, 1000, 1400, lines)
     assert rules == [], f"serifs del texto no deben ser filetes: {rules}"
+
+
+def test_italic_is_line_level_only():
+    """Paso 3 (PR #2): el slant por palabra está invertido en escaneos reales,
+    así que NO hay cursiva por palabra. Una línea recta con una palabra sesgada
+    en medio queda recta (limitación conocida: cursiva incrustada -> redonda);
+    una línea cursiva entera queda cursiva en todas sus palabras."""
+    import numpy as np
+
+    h, w = 800, 600
+    binary = np.zeros((h, w), np.uint8)
+    for y in range(300, 330):
+        binary[y, 100:180] = 255
+        x = 250 - int((y - 300) * 0.3)
+        binary[y, x : x + 30] = 255
+    for y in range(500, 570):
+        x = 200 - int((y - 500) * 0.3)
+        binary[y, x : x + 160] = 255
+    words = [
+        _word("recta", 100, 295, 180, 335),
+        _word("incrustada", 220, 295, 280, 335),
+        _word("linea", 150, 495, 230, 575),
+        _word("cursiva", 240, 495, 360, 575),
+    ]
+    ocr = OcrPage(words=words, img_w=w, img_h=h)
+    layout = build_layout(ocr, binary=binary, min_conf=40.0)
+    flags = {ln.text: (ln.italic, [wd.italic for wd in ln.words]) for b in layout.blocks for ln in b.lines}
+    ln_a = next(v for k, v in flags.items() if "recta" in k)
+    ln_b = next(v for k, v in flags.items() if "cursiva" in k)
+    assert ln_a[0] is False and not any(ln_a[1]), "cursiva incrustada queda redonda (limitación documentada)"
+    assert ln_b[0] is True and all(ln_b[1]), "línea cursiva entera: todas sus palabras en cursiva"

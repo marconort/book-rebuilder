@@ -44,8 +44,10 @@ Objetivo: que la página reconstruida sea lo más parecida posible a la original
   - Nunca deformar glifos: no aplicar escalado horizontal/vertical no uniforme.
   - El ajuste de tamaño por anchura de línea (width-fit) solo en títulos y con clamp estricto
     (±30 %); el cuerpo usa la mediana de página cuantizada (sin ruido línea a línea).
-  - Estilos (negrita/cursiva) por palabra con umbrales estrictos (doble contraste de trazo;
-    sesgo negativo relativo) para evitar falsos estilos; spans con espacio real entre ellos.
+  - Estilos: negrita por palabra con umbrales estrictos (doble contraste de trazo); cursiva SOLO
+    por línea (sesgo del borde izquierdo de toda la línea vs mediana de página). El slant por
+    palabra está invertido empíricamente (PR #2): nunca usarlo. Limitación conocida: cursivas
+    incrustadas en párrafo recto quedan como redonda. Spans con espacio real entre ellos.
   - Fuentes siempre **embebidas y subseteadas** (Type0/Identity-H vale) para portátilidad.
 - Si ninguna fuente instalada se parece, se usa la de la cadena por defecto y se anota en el informe.
 
@@ -62,7 +64,7 @@ bookrebuilder/
     ├── image_clean.py   # deskew, blanqueado de fondo, denoise, máscara binaria
     ├── ocr/          # OcrEngine protocol + tesseract (TSV, por defecto) + rapidocr (opcional)
     ├── layout.py     # palabras→líneas→bloques, orden de lectura por nº real de columnas,
-    │                 #   estilos por palabra (negrita por trazo, cursiva por sesgo), filetes,
+    │                 #   estilos (negrita por trazo/palabra, cursiva solo por línea), filetes,
     │                 #   clasificación título/cabecera/pie/nota/nº página
     ├── figures.py    # figuras = tinta no reclamada por OCR; se descartan las de aspecto de
     │                 #   texto, sólidas (manchas) y de borde
@@ -133,14 +135,24 @@ entre ellos para que el texto siga siendo buscable.
   apalancas: `-j` (workers = núcleos), `--ocr-dpi`, limpieza/figuras a resolución nativa.
   No reescribir en Rust salvo un módulo puntual vía PyO3 si el perfil lo demuestra.
 
-## 10. Estado actual (última actualización: fixes H1-H6 sobre `7da8947`)
+## 10. Estado actual (última actualización: pasos 0-3 de la segunda auditoría, PR #2 §5-8)
+
+Pasos 0-3 aplicados sobre la segunda auditoría (PR #2, `EVALUACION_EXTERNA.md` §5-8 + Apéndice B),
+un commit por paso con suite verde: Paso 0 fixture `tests/verificar_salida.py` (Apéndice B v2
+verbatim) + test de integración; Paso 1 gating de SALIDA en `evaluate_page` ("text" exige 0 barras
+fuera de la zona de notas (y > 80 %), estilos de cuerpo dentro de umbral min(20, 15 %) y tokens vs
+propio OCR >= 80 %; si no -> `image_fallback` + REVISAR); Paso 2 `detect_rules` a prueba de serifs
+(relleno > 50 % del bbox, exclusión por SOLAPE real con bboxes de línea, ancho mínimo relajado a
+2 % para componentes casi sólidos >= 90 %); Paso 3 cursiva SOLO por línea (`_line_slant` de toda la
+línea vs mediana de página), eliminado todo residuo de slant por palabra (invertido empíricamente).
+Limitación conocida: cursivas incrustadas en párrafo recto quedan como redonda.
 
 Rama `vibe/bookrebuilder-fase2-fe9118`, PR #1 (borrador) en github.com/marconort/book-rebuilder.
 Base: `7da8947` (soporte entrada ocrmypdf). Tras la auditoría externa (rama
 `vibe/informe-evaluacion-externa-a89b75`, doc `EVALUACION_EXTERNA.md`) se aplicaron los fixes
 H1-H6 uno a uno con batería (37 tests + ruff): H4 (no filetes falsos, invariante nº gráficos
-resultado <= original), H2/H3 (cursiva por palabra >=5 letras, delta 0,25/abs 0,22; estilos de
-línea propagados a sus palabras), H6/H1 (re-OCR aceptado sólo si mejora confianza y supera umbral;
+resultado <= original), H3 (estilos de línea propagados a sus palabras; la cursiva por palabra de
+H2 queda DESACTIVADA por el paso 3), H6/H1 (re-OCR aceptado sólo si mejora confianza y supera umbral;
 `ok` usado para fallback), H5 (columnas sólo con líneas de cuerpo/título). Batería de evaluación
 en `examples/evaluate.py` (métricas §1: geometría, tokens, estilos, encabezados, filete/nota).
 

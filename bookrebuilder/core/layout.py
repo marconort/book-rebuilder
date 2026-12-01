@@ -3,7 +3,7 @@
 Agrupa las palabras en líneas por proximidad vertical y separa las columnas
 por huecos horizontales grandes; agrupa líneas en bloques; ordena los bloques
 en orden de lectura según el número real de columnas detectado; estima tamaño
-de fuente, baseline y estilos (negrita/cursiva) **por palabra**; clasifica
+de fuente, baseline y estilos (negrita por palabra, cursiva solo por línea); clasifica
 título, encabezado, pie, número de página, nota a pie y filete; y marca las
 líneas que necesitan re-OCR (cabeceras, notas, baja confianza). Todo en
 píxeles de la imagen de entrada.
@@ -31,9 +31,6 @@ _TITLE_RATIO = 1.35
 _ITALIC_SLOPE_MIN = 0.10
 _ITALIC_SLOPE_REL = 0.06
 _ITALIC_MIN_WORD_H = 5
-_ITALIC_WORD_DELTA = 0.25
-_ITALIC_WORD_ABS = 0.22
-_ITALIC_WORD_MIN_LEN = 5
 FOOTNOTE_ZONE_FRAC = 0.80
 _FOOTNOTE_SIZE_RATIO = 0.9
 _LOW_CONF_FLOOR = 5.0
@@ -192,8 +189,8 @@ def mark_bold(lines: list[Line], binary: np.ndarray | None, body_font_px: float 
                 w.bold = True
 
 
-def _word_slant(binary: np.ndarray, bbox) -> float | None:
-    """Sesgo de una palabra: pendiente del BORDE IZQUIERDO de tinta por fila,
+def _line_slant(binary: np.ndarray, bbox) -> float | None:
+    """Sesgo de una línea: pendiente del BORDE IZQUIERDO de tinta por fila,
     estimada con Theil-Sen (mediana de pendientes por pares). En coordenadas de
     imagen (y hacia abajo) la cursiva real (/) da pendiente NEGATIVA; el texto
     recto da ~0. Devuelve None si hay demasiadas pocas filas con tinta."""
@@ -222,15 +219,18 @@ def _word_slant(binary: np.ndarray, bbox) -> float | None:
 
 
 def mark_italic(lines: list[Line], binary: np.ndarray | None) -> None:
-    """Marca cursiva a nivel de línea (sesgo del borde izquierdo de toda la
-    línea, umbral negativo relativo a la mediana de página) y a nivel de
-    palabra (palabras con sesgo claramente más negativo que su propia línea,
-    para detectar cursivas incrustadas en un párrafo recto)."""
+    """Marca cursiva SOLO a nivel de línea: sesgo del borde izquierdo de toda la
+    línea, umbral negativo relativo a la mediana de página. La detección por
+    palabra está desactivada a propósito: medido sobre escaneos reales, el slant
+    por palabra está INVERTIDO (las palabras rectas miden más "cursivas" que las
+    cursivas reales), así que ningún umbral las separa (auditoría PR #2).
+    Limitación conocida: las cursivas incrustadas en un párrafo recto quedan
+    como redonda hasta que exista un detector con señal válida."""
     if binary is None:
         return
     line_slopes: dict[int, float] = {}
     for ln in lines:
-        s = _word_slant(binary, ln.bbox)
+        s = _line_slant(binary, ln.bbox)
         if s is not None:
             line_slopes[id(ln)] = s
     if not line_slopes:
@@ -240,17 +240,6 @@ def mark_italic(lines: list[Line], binary: np.ndarray | None) -> None:
     for ln in lines:
         ls = line_slopes.get(id(ln))
         if ls is not None and ls < line_threshold:
-            ln.italic = True
-        for w in ln.words:
-            if w.h < _ITALIC_MIN_WORD_H or len(w.text.strip()) < _ITALIC_WORD_MIN_LEN:
-                continue
-            ws = _word_slant(binary, (w.x0, w.y0, w.x1, w.y1))
-            if ws is None or ls is None:
-                continue
-            if ws < ls - _ITALIC_WORD_DELTA and ws < -_ITALIC_WORD_ABS:
-                w.italic = True
-        n_it = sum(1 for w in ln.words if w.italic)
-        if n_it > len(ln.words) / 2:
             ln.italic = True
             for w in ln.words:
                 w.italic = True
