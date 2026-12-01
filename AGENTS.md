@@ -181,6 +181,12 @@ p3/p4/p5/p7 con 66-76 % de tokens por soldadura):
   simulación de `_wrap_height` no coincide con el ajuste real; ahora se reintenta reduciendo fs
   y, si aun así no cabe, `rebuild_page` coloca las líneas del bloque una a una (antes un bloque
   con una línea de geometría rota podía quedar en 0 palabras).
+- **Justificación sin soldadura** (post-prueba8): en modo palabra cada palabra se inserta con un
+  ESPACIO FINAL REAL (`w.text + " "`) — medido con pymupdf: sin glifo de espacio la extracción
+  suelda tokens incluso con hueco de +0,5 pt; con espacio final se separan siempre, aun con
+  solape. `_word_gaps_ok` solo exige que el solape no supere ~5 % del tamaño de fuente
+  (invisible; el caso medido en prueba7 era -0,9 pt a 18 pt). Si el solape es grande, la línea
+  va con colocación completa y espacios reales.
 
 Rama `vibe/bookrebuilder-fase2-fe9118`, PR #1 (borrador) en github.com/marconort/book-rebuilder.
 Base: `7da8947` (soporte entrada ocrmypdf). Tras la auditoría externa (rama
