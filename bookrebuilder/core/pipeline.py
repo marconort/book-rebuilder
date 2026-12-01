@@ -28,7 +28,7 @@ from .image_clean import clean_image
 from .layout import _PAGE_NUMBER_RE, _bbox_of, _estimate_baseline, build_layout, group_lines, is_suspicious_word
 from .model import Block, FigureRegion, Line, OcrPage, PageLayout, PageResult, RawWord, Report
 from .ocr import get_engine
-from .pdf_analyzer import analyze_document
+from .pdf_analyzer import analyze_document, ocr_from_pdf_layer
 from .quality import evaluate_page
 from .rebuild import FontCache, _in_fallback, insert_fallback_image, new_output_page, rebuild_page
 from .renderer import PageImage, render_page
@@ -41,6 +41,38 @@ def _progress(progress_cb, phase: str, current: int, total: int, message: str) -
 
 def _mean_conf(words) -> float:
     return sum(w.conf for w in words) / len(words) if words else 0.0
+
+
+_LAYER_MIN_WORDS_AUTO = 30
+
+
+def _layer_ocr_for(src, index: int, info, work: PageImage, cfg: JobConfig):
+    """OcrPage de la capa OCR invisible existente (p. ej. ocrmypdf) si conviene
+    reutilizarla según ``cfg.reuse_ocr_layer``: 'always' reutiliza cualquier capa
+    con >= 10 palabras; 'auto' solo si tiene >= 30 palabras (una capa densa y
+    fiable); 'never' no reutiliza. Así no se re-OCRea una imagen que ya trae un
+    buen OCR con coordenadas (p. ej. 'Mandela' no pasa a 'Mandcla')."""
+    if cfg.reuse_ocr_layer == "never" or not info.has_ocr_layer:
+        return None
+    layer = ocr_from_pdf_layer(src[index], work)
+    if layer is None:
+        return None
+    min_words = 10 if cfg.reuse_ocr_layer == "always" else _LAYER_MIN_WORDS_AUTO
+    if len(layer.words) < min_words:
+        return None
+    return layer
+
+
+def _resolve_ocr(source, src, index: int, info, work: PageImage, cfg: JobConfig) -> OcrPage:
+    """Resuelve el OcrPage de una página: si ``source`` ya es un OcrPage (capa
+    reutilizada, ya calculado en submit) se usa tal cual; si es un future, se
+    comprueba antes si conviene la capa existente y, si no, se espera el OCR."""
+    if isinstance(source, OcrPage):
+        return source
+    layer = _layer_ocr_for(src, index, info, work, cfg)
+    if layer is not None:
+        return layer
+    return source.result()
 
 
 def _refine_region(engine, gray: np.ndarray, bbox, language: str, scale: int, psm: int, min_conf: float):
@@ -159,12 +191,14 @@ def _sample_document_model(pool, src, infos, selected, cfg: JobConfig, engine, p
     for i in sample:
         if i not in pending:
             work, binary_native, scale, gray_ocr = _prepare_page(src, i, cfg)
-            pending[i] = (infos[i], work, binary_native, scale, pool.submit(engine.run, gray_ocr, cfg.language))
+            layer = _layer_ocr_for(src, i, infos[i], work, cfg)
+            source = layer if layer is not None else pool.submit(engine.run, gray_ocr, cfg.language)
+            pending[i] = (infos[i], work, binary_native, scale, source)
     samples: list[dict] = []
     for i in sample:
         try:
-            _, _, binary_native, scale, future = pending[i]
-            ocr = future.result()
+            _, work, binary_native, scale, source = pending[i]
+            ocr = _resolve_ocr(source, src, i, infos[i], work, cfg)
         except Exception:
             continue
         if scale > 1.0:
@@ -285,10 +319,12 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
 
             def submit(index: int) -> None:
                 """Renderiza y limpia a resolución nativa (barato) y lanza el OCR
-                en paralelo sobre la imagen reescalada a ``cfg.ocr_dpi``."""
+                en paralelo sobre la imagen reescalada a ``cfg.ocr_dpi``. Si la
+                página ya tiene capa OCR invisible reutilizable, no se lanza OCR."""
                 work, binary_native, scale, gray_ocr = _prepare_page(src, index, cfg)
-                future = pool.submit(engine.run, gray_ocr, cfg.language)
-                pending[index] = (infos[index], work, binary_native, scale, future)
+                layer = _layer_ocr_for(src, index, infos[index], work, cfg)
+                source = layer if layer is not None else pool.submit(engine.run, gray_ocr, cfg.language)
+                pending[index] = (infos[index], work, binary_native, scale, source)
 
             for index in range(total):
                 page_no = index + 1
@@ -321,9 +357,9 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                         submit(j)
 
                 _progress(progress_cb, "ocr", page_no, total, f"OCR página {page_no}/{total}")
-                w_info, img, binary_native, scale, future = pending.pop(index)
+                w_info, img, binary_native, scale, source = pending.pop(index)
                 try:
-                    ocr = future.result()
+                    ocr = _resolve_ocr(source, src, index, w_info, img, cfg)
                 except Exception as exc:
                     new_output_page(out, src[index])
                     insert_fallback_image(out[-1], img, cfg.image_quality)
@@ -435,7 +471,14 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                         notes=notes + header_notes,
                     )
                 if w_info.has_ocr_layer:
-                    res.notes.append("tenía capa OCR invisible (p. ej. ocrmypdf): reconstruida como texto vectorial")
+                    if ocr.engine == "pdf-layer":
+                        res.notes.append(
+                            "capa OCR existente reutilizada (pdf-layer): reconstruida como texto vectorial sin re-OCR"
+                        )
+                    else:
+                        res.notes.append(
+                            "tenía capa OCR invisible (p. ej. ocrmypdf) pero se re-OCRó la imagen: reconstruida como texto vectorial"
+                        )
                 results.append(res)
 
         _progress(progress_cb, "guardado", total, total, "Guardando PDF de salida")

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pymupdf
 
-from .model import PageInfo
+from .model import OcrPage, PageInfo, RawWord
 
 _BLANK_INK_FRACTION = 0.0008
 _COLOR_SATURATION_THRESHOLD = 8.0
@@ -103,3 +103,33 @@ def analyze_page(doc: pymupdf.Document, index: int) -> PageInfo:
 def analyze_document(doc: pymupdf.Document) -> list[PageInfo]:
     """Analiza todas las páginas del documento."""
     return [analyze_page(doc, i) for i in range(doc.page_count)]
+
+
+def ocr_from_pdf_layer(page: pymupdf.Page, work) -> OcrPage | None:
+    """Extrae la capa de texto invisible existente (p. ej. ocrmypdf) como OcrPage.
+
+    Las coordenadas (puntos del PDF) se trasladan a píxeles del espacio de
+    ``work`` (la imagen de la página reescalada a ocr_dpi) con el mismo mapeo
+    que usa PageImage: px = (pt - o) / s. Confianza 100 (la capa ya fue producida
+    por otro motor con sus propios umbrales). Devuelve None si la página no tiene
+    capa utilizable (rotación, pocas palabras, texto vacío)."""
+    if page.rotation:
+        return None
+    words: list[RawWord] = []
+    for w in page.get_text("words"):
+        text = w[4]
+        if not text.strip():
+            continue
+        words.append(
+            RawWord(
+                text=text,
+                x0=round((w[0] - work.ox) / work.sx),
+                y0=round((w[1] - work.oy) / work.sy),
+                x1=round((w[2] - work.ox) / work.sx),
+                y1=round((w[3] - work.oy) / work.sy),
+                conf=100.0,
+            )
+        )
+    if len(words) < 10:
+        return None
+    return OcrPage(words=words, img_w=work.w, img_h=work.h, engine="pdf-layer")

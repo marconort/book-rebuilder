@@ -107,6 +107,7 @@ class JobConfig:
     workers: int = 0
     preview: bool = False
     preview_pages: int = 5
+    reuse_ocr_layer: str = "auto"
     extra_font_dirs: tuple[Path, ...] = ()
     overwrite: bool = False
     keep_temp: bool = False
@@ -138,6 +139,8 @@ class JobConfig:
             cfg.workers = min(16, os.cpu_count() or 4)
         if cfg.ocr_dpi <= 0:
             cfg.ocr_dpi = 300
+        if cfg.reuse_ocr_layer not in ("auto", "always", "never"):
+            raise ValueError(f"reuse_ocr_layer desconocido: {cfg.reuse_ocr_layer!r} (valores: auto, always, never)")
         return cfg
 
     @classmethod

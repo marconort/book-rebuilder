@@ -281,6 +281,31 @@ def _place_block_reflow(
     return False
 
 
+def _calibrate_body_width(img: PageImage, layout: PageLayout, cache: FontCache, body_fs_pt: float) -> float:
+    """Un ÚNICO factor de escala de ancho por página: la mediana de
+    (ancho original de la línea / ancho renderizado con la fuente digital) en
+    líneas de cuerpo con >= 4 palabras, clamp [0,90, 1,12]. Así las líneas
+    completas terminan en el borde derecho original aunque la fuente elegida sea
+    algo más ancha o estrecha que la del escaneo, SIN ruido de tamaño línea a
+    línea (un solo escalar por página, no un ajuste por línea como el D9)."""
+    fontset = cache.fontset
+    file = fontset.file_for()
+    font, _, _ = cache.entry(file, False, False)
+    ratios: list[float] = []
+    for b in layout.blocks:
+        for ln in b.lines:
+            if ln.kind not in _BODY_KINDS or len(ln.words) < 4:
+                continue
+            text = " ".join(w.text for w in ln.words)
+            w_pt = font.text_length(text, fontsize=body_fs_pt)
+            target = (ln.bbox[2] - ln.bbox[0]) * img.sx
+            if w_pt > 0 and target > 0:
+                ratios.append(target / w_pt)
+    if not ratios:
+        return body_fs_pt
+    return body_fs_pt * _clamp(float(np.median(ratios)), 0.90, 1.12)
+
+
 def _line_has_broken_geometry(line: Line) -> bool:
     if len(line.words) < 2:
         return False
@@ -431,6 +456,8 @@ def rebuild_page(
         page.draw_rect(img.rect_pt(rule.bbox), color=None, fill=(0, 0, 0))
 
     body_fs_pt = layout.body_font_px * img.sy if layout.body_font_px > 0 else 0.0
+    if body_fs_pt > 0:
+        body_fs_pt = _calibrate_body_width(img, layout, cache, body_fs_pt)
     # borde derecho común del cuerpo (percentil 90 de los x1 de líneas con >= 5 palabras):
     # las líneas que llegan ahí están justificadas en el original
     x1s = [ln.bbox[2] for b in layout.blocks for ln in b.lines if ln.kind in _BODY_KINDS and len(ln.words) >= 5]
