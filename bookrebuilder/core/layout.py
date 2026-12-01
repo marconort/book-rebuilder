@@ -1,10 +1,12 @@
 """Módulo 2 (parte geométrica) — de palabras OCR a líneas y bloques.
 
 Agrupa las palabras en líneas por proximidad vertical y separa las columnas
-por huecos horizontales grandes; agrupa líneas en bloques por solapamiento
-horizontal; ordena los bloques en orden de lectura (column-major) y estima
-tamaño de fuente, baseline, negrita y tipo de elemento (título, encabezado,
-pie, número de página). Todo en píxeles de la imagen de entrada.
+por huecos horizontales grandes; agrupa líneas en bloques; ordena los bloques
+en orden de lectura según el número real de columnas detectado; estima tamaño
+de fuente, baseline y estilos (negrita/cursiva) **por palabra**; clasifica
+título, encabezado, pie, número de página, nota a pie y filete; y marca las
+líneas que necesitan re-OCR (cabeceras, notas, baja confianza). Todo en
+píxeles de la imagen de entrada.
 """
 
 from __future__ import annotations
@@ -16,18 +18,10 @@ import numpy as np
 
 from .model import Block, Line, OcrPage, PageLayout, RawWord
 
-_DESCENDERS = set("gjpqy\u00df\u00e7\u00f0\u00fe")
+_DESCENDERS = set("gjpqyßçðþ")
 _PAGE_NUMBER_RE = re.compile(r"^\d{1,5}$")
-_RULE_CHARS = set(
-    "-\u2013\u2014_=\u2500\u2501\u2502\u2503\u2504\u2505\u2506\u2507\u2508\u2509\u250a\u250b\u250c\u250d\u250e\u250f\u2510\u2511\u2512\u2513\u2514\u2515"
-)
-
-
-def _is_rule_text(text: str) -> bool:
-    t = text.strip()
-    return len(t) >= 2 and all(ch in _RULE_CHARS for ch in t)
-
-
+_RULE_CHARS = set("-–—_=─━┄┅┈┉┊┋═")
+_SUSPICIOUS_GLYPH_RE = re.compile(r"[A-Za-zÀ-ÿ]:[A-Za-zÀ-ÿ]")
 _WORD_HEIGHT_FACTOR = 0.75
 _LINE_HEIGHT_FACTOR = 0.72
 _BOLD_FACTOR = 1.25
@@ -37,6 +31,18 @@ _ITALIC_SLOPE_REL = 0.06
 _ITALIC_MIN_WORD_H = 5
 _FOOTNOTE_Y = 0.80
 _FOOTNOTE_SIZE_RATIO = 0.9
+_LOW_CONF_FLOOR = 5.0
+
+
+def _is_rule_text(text: str) -> bool:
+    t = text.strip()
+    return len(t) >= 2 and all(ch in _RULE_CHARS for ch in t)
+
+
+def is_suspicious_word(text: str) -> bool:
+    """Palabras con glifos imposibles (p. ej. 'd:v', 'trabaja:') que suelen ser
+    un 'r' mal reconocido: candidatos a re-OCR del recorte."""
+    return bool(_SUSPICIOUS_GLYPH_RE.search(text))
 
 
 def _row_segments(words: list[RawWord]) -> list[list[RawWord]]:
@@ -93,14 +99,7 @@ def group_lines(words: list[RawWord]) -> list[Line]:
         med_h = max(1.0, median(w.h for w in segment))
         line_h = bbox[3] - bbox[1]
         font_px = 0.5 * (med_h / _WORD_HEIGHT_FACTOR + line_h * _LINE_HEIGHT_FACTOR)
-        lines.append(
-            Line(
-                words=segment,
-                bbox=bbox,
-                font_px=font_px,
-                baseline_px=_estimate_baseline(segment, bbox),
-            )
-        )
+        lines.append(Line(words=segment, bbox=bbox, font_px=font_px, baseline_px=_estimate_baseline(segment, bbox)))
     lines.sort(key=lambda ln: (ln.bbox[1], ln.bbox[0]))
     return lines
 
@@ -156,43 +155,28 @@ def _stroke_ratio(binary: np.ndarray, bbox) -> float:
 
 
 def mark_bold(lines: list[Line], binary: np.ndarray | None) -> None:
-    """Marca en negrita las líneas con trazo sensiblemente más grueso que la mediana."""
+    """Marca en negrita las PALABRAS con trazo sensiblemente más grueso que la
+    mediana de página (la línea hereda la mayoría)."""
     if binary is None:
         return
-    ratios = [(ln, _stroke_ratio(binary, ln.bbox)) for ln in lines]
+    ratios = [(w, _stroke_ratio(binary, (w.x0, w.y0, w.x1, w.y1))) for ln in lines for w in ln.words]
     valid = [r for _, r in ratios if r > 0]
     if not valid:
         return
     med = median(valid)
-    for ln, r in ratios:
+    for w, r in ratios:
         if r > 0 and r > med * _BOLD_FACTOR:
-            ln.bold = True
-
-
-def _classify(line: Line, img_h: int, body_font_px: float) -> str:
-    cy = (line.bbox[1] + line.bbox[3]) / 2
-    if _is_rule_text(line.text):
-        return "rule"
-    if cy < 0.07 * img_h:
-        return "page_number" if _PAGE_NUMBER_RE.match(line.text.strip()) else "header"
-    if cy > 0.93 * img_h:
-        return "page_number" if _PAGE_NUMBER_RE.match(line.text.strip()) else "footer"
-    if cy > _FOOTNOTE_Y * img_h and body_font_px > 0 and line.font_px < body_font_px * _FOOTNOTE_SIZE_RATIO:
-        return "footnote"
-    if body_font_px > 0 and line.font_px > body_font_px * _TITLE_RATIO:
-        return "title"
-    return "body"
+            w.bold = True
+    for ln in lines:
+        n_bold = sum(1 for w in ln.words if w.bold)
+        ln.bold = n_bold > len(ln.words) / 2
 
 
 def _word_slant(binary: np.ndarray, bbox) -> float | None:
     """Sesgo de una palabra: pendiente del BORDE IZQUIERDO de tinta por fila,
-    estimada con Theil-Sen (mediana de pendientes por pares), robusta ante filas
-    con poca tinta. En coordenadas de imagen (y hacia abajo), la cursiva real
-    (inclinada a la derecha, como "/") da pendiente NEGATIVA; el texto recto
-    da ~0 (con ruido positivo pequeño).
-
-    Devuelve None si la palabra tiene demasiadas pocas filas con tinta.
-    """
+    estimada con Theil-Sen (mediana de pendientes por pares). En coordenadas de
+    imagen (y hacia abajo) la cursiva real (/) da pendiente NEGATIVA; el texto
+    recto da ~0. Devuelve None si hay demasiadas pocas filas con tinta."""
     x0, y0, x1, y1 = (int(v) for v in bbox)
     x0, y0 = max(0, x0 - 1), max(0, y0 - 1)
     x1 = min(binary.shape[1], x1 + 1)
@@ -218,50 +202,129 @@ def _word_slant(binary: np.ndarray, bbox) -> float | None:
 
 
 def mark_italic(lines: list[Line], binary: np.ndarray | None) -> None:
-    """Marca en cursiva las líneas con sesgo negativo claro respecto a la página.
-
-    El sesgo se calcula por palabra (borde izquierdo + Theil-Sen) y se agrega por
-    mediana en la línea. El umbral es negativo y relativo a la mediana de la
-    página, de modo que la ligera inclinación global del escaneo/fuente no
-    produzca falsas cursivas.
-    """
+    """Marca cursiva a nivel de línea (sesgo del borde izquierdo de toda la
+    línea, umbral negativo relativo a la mediana de página) y a nivel de
+    palabra (palabras con sesgo claramente más negativo que su propia línea,
+    para detectar cursivas incrustadas en un párrafo recto)."""
     if binary is None:
         return
     line_slopes: dict[int, float] = {}
     for ln in lines:
-        if ln.bold or ln.kind == "rule":
-            continue
-        word_slopes = [
-            s
-            for w in ln.words
-            if w.h >= _ITALIC_MIN_WORD_H and (s := _word_slant(binary, (w.x0, w.y0, w.x1, w.y1))) is not None
-        ]
-        if word_slopes:
-            line_slopes[id(ln)] = float(median(word_slopes))
+        s = _word_slant(binary, ln.bbox)
+        if s is not None:
+            line_slopes[id(ln)] = s
     if not line_slopes:
         return
     page_median = float(median(line_slopes.values()))
-    threshold = min(-_ITALIC_SLOPE_MIN, page_median - _ITALIC_SLOPE_REL)
+    line_threshold = min(-_ITALIC_SLOPE_MIN, page_median - _ITALIC_SLOPE_REL)
     for ln in lines:
-        slope = line_slopes.get(id(ln))
-        if slope is not None and slope < threshold:
+        ls = line_slopes.get(id(ln))
+        if ls is not None and ls < line_threshold:
             ln.italic = True
+        for w in ln.words:
+            if w.h < _ITALIC_MIN_WORD_H:
+                continue
+            ws = _word_slant(binary, (w.x0, w.y0, w.x1, w.y1))
+            if ws is None or ls is None:
+                continue
+            if ws < ls - 0.10 and ws < -_ITALIC_SLOPE_MIN:
+                w.italic = True
+        if not ln.italic:
+            n_it = sum(1 for w in ln.words if w.italic)
+            ln.italic = len(ln.words) > 0 and n_it > len(ln.words) / 2
 
 
 def mark_rules(lines: list[Line], body_font_px: float) -> None:
-    """Detecta filetes horizontales finos (separadores de notas a pie, etc.)."""
+    """Detecta filetes horizontales finos que el OCR devolvió como texto."""
     for ln in lines:
         if ln.kind == "rule":
             continue
         w = ln.bbox[2] - ln.bbox[0]
         h = ln.bbox[3] - ln.bbox[1]
-        if body_font_px > 0 and h < 0.35 * body_font_px and w > 5 * max(1.0, h):
+        if _is_rule_text(ln.text) or (body_font_px > 0 and h < 0.35 * body_font_px and w > 5 * max(1.0, h)):
             ln.kind = "rule"
 
 
+def detect_rules(binary: np.ndarray, img_w: int, img_h: int, existing: list[Line]) -> list[Line]:
+    """Detecta filetes horizontales por morfología (líneas finas y anchas de tinta)
+    aunque el OCR no haya producido ninguna palabra para ellos."""
+    import cv2
+
+    kw = max(15, img_w // 40)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kw, 3))
+    opened = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(opened, 8)
+    rules: list[Line] = []
+    for k in range(1, n):
+        x, y, w, h, area = stats[k]
+        if w < 0.05 * img_w or h > 0.02 * img_h:
+            continue
+        if area < 0.0005 * img_w * img_h:
+            continue
+        bbox = (float(x), float(y), float(x + w), float(y + h))
+        if any(
+            _overlap_ratio(bbox[0], bbox[2], e.bbox[0], e.bbox[2]) > 0.3
+            and _overlap_ratio(bbox[1], bbox[3], e.bbox[1], e.bbox[3]) > 0.5
+            for e in existing
+        ):
+            continue
+        rules.append(Line(words=[], bbox=bbox, kind="rule"))
+    return rules
+
+
+def _classify(line: Line, img_h: int, body_font_px: float) -> str:
+    cy = (line.bbox[1] + line.bbox[3]) / 2
+    if _is_rule_text(line.text):
+        return "rule"
+    if cy < 0.07 * img_h:
+        return "page_number" if _PAGE_NUMBER_RE.match(line.text.strip()) else "header"
+    if cy > 0.93 * img_h:
+        return "page_number" if _PAGE_NUMBER_RE.match(line.text.strip()) else "footer"
+    if cy > _FOOTNOTE_Y * img_h and body_font_px > 0 and line.font_px < body_font_px * _FOOTNOTE_SIZE_RATIO:
+        return "footnote"
+    if body_font_px > 0 and line.font_px > body_font_px * _TITLE_RATIO:
+        return "title"
+    return "body"
+
+
+def _detect_column_boundaries(lines: list[Line], img_w: int) -> list[float]:
+    """Detecta los huecos verticales que separan columnas (a partir de los bordes
+    izquierdos de las líneas). Devuelve las x de los límites entre columnas."""
+    x0s = sorted(ln.bbox[0] for ln in lines if ln.bbox[2] - ln.bbox[0] < 0.9 * img_w)
+    if not x0s:
+        return []
+    boundaries: list[float] = []
+    prev = x0s[0]
+    for x in x0s[1:]:
+        if x - prev > 0.08 * img_w:
+            boundaries.append((prev + x) / 2)
+        prev = x
+    return boundaries
+
+
+def _sort_blocks_reading_order(blocks: list[Block], lines: list[Line], img_w: int) -> list[Block]:
+    """Orden de lectura: por columnas reales detectadas (si hay varias) y dentro
+    de cada columna por y; si solo hay una columna, por y directamente."""
+    boundaries = _detect_column_boundaries(lines, img_w)
+    if len(boundaries) <= 1:
+        return sorted(blocks, key=lambda b: b.bbox[1])
+
+    def col_of(b: Block) -> int:
+        cx = (b.bbox[0] + b.bbox[2]) / 2
+        return sum(1 for bd in boundaries if cx > bd)
+
+    return sorted(blocks, key=lambda b: (col_of(b), b.bbox[1]))
+
+
 def build_layout(ocr: OcrPage, binary: np.ndarray | None = None, min_conf: float = 40.0) -> PageLayout:
-    """Construye la jerarquía líneas/bloques de una página OCR, en orden de lectura."""
-    words = [w for w in ocr.words if w.conf >= min_conf and w.text.strip()]
+    """Construye la jerarquía líneas/bloques de una página OCR, en orden de lectura.
+
+    Las palabras con confianza entre ``_LOW_CONF_FLOOR`` y ``min_conf`` se
+    conservan pero se marcan ``low_conf`` (nunca se pierden silenciosamente).
+    """
+    words = [w for w in ocr.words if w.text.strip() and w.conf >= _LOW_CONF_FLOOR]
+    for w in words:
+        w.low_conf = w.conf < min_conf
     lines = group_lines(words)
     mark_bold(lines, binary)
     sizes = sorted(ln.font_px for ln in lines if len(ln.words) >= 3)
@@ -270,9 +333,13 @@ def build_layout(ocr: OcrPage, binary: np.ndarray | None = None, min_conf: float
     mark_italic(lines, binary)
     for ln in lines:
         ln.kind = _classify(ln, ocr.img_h, body_font_px)
-    blocks = group_blocks(lines)
-    mid_x = ocr.img_w / 2
+        low_ratio = sum(1 for w in ln.words if w.low_conf) / max(1, len(ln.words))
+        ln.needs_refine = ln.kind in ("header", "footer", "page_number", "footnote") or low_ratio > 0.3
+    text_rules = [ln for ln in lines if ln.kind == "rule"]
+    morph_rules = detect_rules(binary, ocr.img_w, ocr.img_h, lines) if binary is not None else []
+    rules = text_rules + morph_rules
+    blocks = group_blocks([ln for ln in lines if ln.kind != "rule"])
     for blk in blocks:
         blk.bold = sum(1 for ln in blk.lines if ln.bold) > len(blk.lines) / 2
-    blocks.sort(key=lambda b: (0 if (b.bbox[0] + b.bbox[2]) / 2 < mid_x else 1, b.bbox[1]))
-    return PageLayout(blocks=blocks, img_w=ocr.img_w, img_h=ocr.img_h, body_font_px=body_font_px)
+    blocks = _sort_blocks_reading_order(blocks, lines, ocr.img_w)
+    return PageLayout(blocks=blocks, img_w=ocr.img_w, img_h=ocr.img_h, body_font_px=body_font_px, rules=rules)

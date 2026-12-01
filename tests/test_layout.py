@@ -38,12 +38,14 @@ def test_build_layout_blocks_and_order():
     assert layout.body_font_px > 0
 
 
-def test_low_conf_words_filtered():
+def test_low_conf_words_kept_but_flagged():
     words = [_word("bien", 100, 100, 150, 128, conf=90), _word("mal", 160, 100, 200, 128, conf=10)]
     ocr = OcrPage(words=words, img_w=600, img_h=800)
     layout = build_layout(ocr, binary=None, min_conf=40.0)
     all_words = [w for b in layout.blocks for ln in b.lines for w in ln.words]
-    assert [w.text for w in all_words] == ["bien"]
+    assert [w.text for w in all_words] == ["bien", "mal"]
+    by_text = {w.text: w for w in all_words}
+    assert by_text["mal"].low_conf is True and by_text["bien"].low_conf is False
 
 
 def test_page_number_classification():
@@ -61,8 +63,8 @@ def test_rule_detection():
     ]
     ocr = OcrPage(words=words, img_w=600, img_h=800)
     layout = build_layout(ocr, binary=None, min_conf=40.0)
-    kinds = [ln.kind for b in layout.blocks for ln in b.lines]
-    assert "rule" in kinds
+    assert any(r.kind == "rule" for r in layout.rules)
+    assert all(ln.kind != "rule" for b in layout.blocks for ln in b.lines)
 
 
 def test_italic_slant_detection():

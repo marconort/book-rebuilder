@@ -31,7 +31,7 @@ class RapidOcrEngine:
     def available() -> bool:
         return importlib.util.find_spec("rapidocr_onnxruntime") is not None
 
-    def run(self, image_bgr: np.ndarray, language: str) -> OcrPage:
+    def run(self, image_bgr: np.ndarray, language: str, psm: int | None = None) -> OcrPage:
         h, w = image_bgr.shape[:2]
         result, _elapse = self._ocr(image_bgr)
         words: list[RawWord] = []

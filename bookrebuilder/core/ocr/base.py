@@ -19,9 +19,12 @@ class OcrEngine(Protocol):
 
     name: str
 
-    def run(self, image_bgr: np.ndarray, language: str) -> OcrPage:
-        """Reconoce ``image_bgr`` (imagen BGR de la página) y devuelve las palabras."""
-        ...
+    def run(self, image_bgr: np.ndarray, language: str, psm: int | None = None) -> OcrPage:
+        """Reconoce ``image_bgr`` (imagen BGR) y devuelve las palabras.
+
+        ``psm`` permite cambiar el modo de segmentación de página para recortes
+        (p. ej. 7 = una sola línea, 8 = una sola palabra).
+        """
 
 
 def engine_available(name: str) -> bool:

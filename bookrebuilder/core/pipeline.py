@@ -16,14 +16,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
+import numpy as np
 import pymupdf
 
 from .config import JobConfig
 from .figures import detect_figures
 from .fonts import resolve_font_set
 from .image_clean import clean_image
-from .layout import build_layout
-from .model import FigureRegion, OcrPage, PageResult, RawWord, Report
+from .layout import _PAGE_NUMBER_RE, _bbox_of, _estimate_baseline, build_layout, is_suspicious_word
+from .model import FigureRegion, Line, OcrPage, PageResult, RawWord, Report
 from .ocr import get_engine
 from .pdf_analyzer import analyze_document
 from .quality import evaluate_page
@@ -34,6 +35,69 @@ from .renderer import PageImage, render_page
 def _progress(progress_cb, phase: str, current: int, total: int, message: str) -> None:
     if progress_cb is not None:
         progress_cb(phase, current, total, message)
+
+
+def _mean_conf(words) -> float:
+    return sum(w.conf for w in words) / len(words) if words else 0.0
+
+
+def _refine_region(engine, gray: np.ndarray, bbox, language: str, scale: int, psm: int, min_conf: float):
+    """Re-OCR de un recorte (bbox en píxeles de ``gray``) reescalado ``scale``x.
+
+    Devuelve la lista de palabras con coordenadas trasladadas al marco de
+    ``gray``, o None si el motor no produjo nada.
+    """
+    x0, y0, x1, y1 = (int(v) for v in bbox)
+    pad = 4
+    x0, y0 = max(0, x0 - pad), max(0, y0 - pad)
+    x1, y1 = min(gray.shape[1], x1 + pad), min(gray.shape[0], y1 + pad)
+    crop = gray[y0:y1, x0:x1]
+    if crop.size == 0:
+        return None
+    big = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    try:
+        res = engine.run(big, language, psm=psm)
+    except Exception:
+        return None
+    words = [
+        RawWord(
+            text=w.text,
+            x0=x0 + int(round(w.x0 / scale)),
+            y0=y0 + int(round(w.y0 / scale)),
+            x1=x0 + int(round(w.x1 / scale)),
+            y1=y0 + int(round(w.y1 / scale)),
+            conf=w.conf,
+            low_conf=w.conf < min_conf,
+        )
+        for w in res.words
+        if w.text.strip()
+    ]
+    return words or None
+
+
+def _refine_line(engine, gray, line: Line, language: str, min_conf: float):
+    """Re-OCR de una línea completa a 3x (psm 7) y re-OCRa las palabras con glifos
+    sospechosos. Devuelve (ok, fallback) donde fallback indica que la región debe
+    conservarse como imagen."""
+    new_words = _refine_region(engine, gray, line.bbox, language, scale=3, psm=7, min_conf=min_conf)
+    if new_words and (
+        _mean_conf(new_words) >= max(_mean_conf(line.words), min_conf) or len(new_words) > len(line.words)
+    ):
+        line.words = new_words
+        line.bbox = _bbox_of(new_words)
+        line.baseline_px = _estimate_baseline(new_words, line.bbox)
+        line.needs_refine = False
+    for w in line.words:
+        if is_suspicious_word(w.text) and not w.low_conf:
+            fixed = _refine_region(engine, gray, (w.x0, w.y0, w.x1, w.y1), language, scale=4, psm=8, min_conf=min_conf)
+            if fixed and len(fixed) == 1 and fixed[0].conf > w.conf and not is_suspicious_word(fixed[0].text):
+                w.text, w.conf = fixed[0].text, fixed[0].conf
+    if line.needs_refine and line.kind in ("header", "footer", "page_number", "footnote"):
+        if line.kind == "page_number" and not _PAGE_NUMBER_RE.match(line.text.strip()):
+            return False, True
+        if _mean_conf([w for w in line.words if not w.low_conf]) < min_conf:
+            return False, True
+    return not line.needs_refine, False
 
 
 def run_job(cfg: JobConfig, progress_cb=None) -> Report:
@@ -145,6 +209,16 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                 else:
                     binary_ocr = binary_native
                 layout = build_layout(ocr, binary_ocr, min_conf=cfg.min_word_conf)
+                fallback_regions: list = []
+                if any(ln.needs_refine for b in layout.blocks for ln in b.lines):
+                    gray_ocr = cv2.cvtColor(img.color(), cv2.COLOR_BGR2GRAY)
+                    for block in layout.blocks:
+                        for line in block.lines:
+                            if line.kind == "rule" or not line.needs_refine:
+                                continue
+                            ok, fb = _refine_line(engine, gray_ocr, line, cfg.language, cfg.min_word_conf)
+                            if fb:
+                                fallback_regions.append(line.bbox)
                 if cfg.keep_figures:
                     if scale > 1.0:
                         ocr_native = OcrPage(
@@ -187,8 +261,14 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
 
                 _progress(progress_cb, "reconstrucción", page_no, total, f"Reconstruyendo página {page_no}/{total}")
                 if action == "text":
-                    res = rebuild_page(out, src[index], img, layout, figures, cache, cfg, ocr)
+                    res = rebuild_page(
+                        out, src[index], img, layout, figures, cache, cfg, ocr, fallback_regions=fallback_regions
+                    )
                     res.notes.extend(notes)
+                    if fallback_regions:
+                        res.notes.append(
+                            f"{len(fallback_regions)} región(es) conservada(s) como imagen por baja confianza"
+                        )
                 else:
                     page = new_output_page(out, src[index])
                     insert_fallback_image(page, img, cfg.image_quality)

@@ -63,7 +63,7 @@ class TesseractEngine:
     def available() -> bool:
         return shutil.which("tesseract") is not None
 
-    def run(self, image_bgr: np.ndarray, language: str) -> OcrPage:
+    def run(self, image_bgr: np.ndarray, language: str, psm: int | None = None) -> OcrPage:
         if not self.available():
             raise RuntimeError("El binario 'tesseract' no está instalado o no está en el PATH")
         h, w = image_bgr.shape[:2]
@@ -80,7 +80,7 @@ class TesseractEngine:
                     "--oem",
                     str(self.oem),
                     "--psm",
-                    str(self.psm),
+                    str(psm if psm is not None else self.psm),
                     "tsv",
                 ],
                 capture_output=True,

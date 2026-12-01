@@ -81,45 +81,77 @@ def _line_font_size(font: pymupdf.Font, text: str, target_w_pt: float, fs0: floa
     return _clamp(fs, _MIN_FS, _MAX_FS)
 
 
+_BODY_KINDS = ("body", "footnote", "header", "footer", "page_number")
+
+
+def _line_spans(words, line_bold: bool, line_italic: bool):
+    """Parte la línea en tramos consecutivos con el mismo estilo (bold, italic),
+    usando los flags por palabra (con respaldo en los de la línea)."""
+    spans = []
+    for w in words:
+        style = (w.bold or line_bold, w.italic or line_italic)
+        if spans and spans[-1][0] == style:
+            spans[-1][1].append(w)
+        else:
+            spans.append((style, [w]))
+    return spans
+
+
 def _place_line(
     page: pymupdf.Page,
     img: PageImage,
     line: Line,
     cache: FontCache,
     placement: str,
+    body_fs_pt: float = 0.0,
 ) -> None:
-    """Dibuja una línea como texto vectorial en su posición original."""
-    text = line.text
-    if not text.strip():
+    """Dibuja una línea como texto vectorial en su posición original.
+
+    El texto del cuerpo usa el tamaño cuantizado de la página (mediana) para
+    evitar ruido de tamaño línea a línea; los títulos sí ajustan por anchura.
+    Cada tramo (span) con estilo propio (negrita/cursiva) se dibuja en la x de
+    su primera palabra, lo que conserva las cursivas/negritas incrustadas.
+    """
+    words = line.words
+    if not words or not "".join(w.text for w in words).strip():
         return
     fontset = cache.set_for(line, cache.headings)
-    file = fontset.file_for(bold=line.bold, italic=line.italic)
-    font, alias, fontfile = cache.entry(file, line.bold, line.italic)
-    x_pt = img.x_pt(line.bbox[0])
     base_pt = img.y_pt(line.baseline_px)
-    fs = line.font_px * img.sy
-    target_w = (line.bbox[2] - line.bbox[0]) * img.sx
-    if placement == "word":
-        for w in line.words:
-            fs_w = _line_font_size(font, w.text, (w.x1 - w.x0) * img.sx, fs)
+    if line.kind in _BODY_KINDS and body_fs_pt > 0:
+        fs = body_fs_pt
+    else:
+        fs = line.font_px * img.sy
+        if line.kind == "title":
+            font0 = (
+                pymupdf.Font(fontfile=str(fontset.file_for()))
+                if fontset.file_for()
+                else pymupdf.Font(fontname=base14_name())
+            )
+            fs = _line_font_size(font0, line.text, (line.bbox[2] - line.bbox[0]) * img.sx, fs)
+    for (bold, italic), span_words in _line_spans(words, line.bold, line.italic):
+        file = fontset.file_for(bold=bold, italic=italic)
+        font, alias, fontfile = cache.entry(file, bold, italic)
+        if placement == "word":
+            for w in span_words:
+                fs_w = _line_font_size(font, w.text, (w.x1 - w.x0) * img.sx, fs)
+                page.insert_text(
+                    (img.x_pt(w.x0), base_pt),
+                    w.text,
+                    fontname=alias,
+                    fontfile=fontfile,
+                    fontsize=fs_w,
+                    color=(0, 0, 0),
+                )
+        else:
+            text = " ".join(w.text for w in span_words)
             page.insert_text(
-                (img.x_pt(w.x0), base_pt),
-                w.text,
+                (img.x_pt(span_words[0].x0), base_pt),
+                text,
                 fontname=alias,
                 fontfile=fontfile,
-                fontsize=fs_w,
+                fontsize=fs,
                 color=(0, 0, 0),
             )
-    else:
-        fs = _line_font_size(font, text, target_w, fs)
-        page.insert_text(
-            (x_pt, base_pt),
-            text,
-            fontname=alias,
-            fontfile=fontfile,
-            fontsize=fs,
-            color=(0, 0, 0),
-        )
 
 
 def _wrap_height(font: pymupdf.Font, text: str, width_pt: float, fs: float, lineheight: float) -> float:
@@ -275,6 +307,37 @@ def new_output_page(out_doc: pymupdf.Document, src_page: pymupdf.Page) -> pymupd
     return page
 
 
+def _in_fallback(line: Line, regions) -> bool:
+    x0, y0, x1, y1 = line.bbox
+    for rx0, ry0, rx1, ry1 in regions:
+        ix = max(0.0, min(x1, rx1) - max(x0, rx0))
+        iy = max(0.0, min(y1, ry1) - max(y0, ry0))
+        if ix > 0 and iy > 0:
+            return True
+    return False
+
+
+def _embed_fallback_regions(page: pymupdf.Page, img: PageImage, regions, image_quality: int) -> int:
+    """Embute como imagen los recortes de regiones que no se han podido reconstruir
+    como texto fiable (cabeceras/notes muy dañadas): se conserva la información."""
+    color = img.color()
+    h, w = color.shape[:2]
+    kept = 0
+    for r in regions:
+        x0, y0, x1, y1 = (int(v) for v in r)
+        x0, y0 = max(0, x0 - 2), max(0, y0 - 2)
+        x1, y1 = min(w, x1 + 2), min(h, y1 + 2)
+        crop = color[y0:y1, x0:x1]
+        if crop.size == 0:
+            continue
+        ok, buf = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, int(image_quality)])
+        if not ok:
+            continue
+        page.insert_image(img.rect_pt(r), stream=buf.tobytes())
+        kept += 1
+    return kept
+
+
 def rebuild_page(
     out_doc: pymupdf.Document,
     src_page: pymupdf.Page,
@@ -284,8 +347,13 @@ def rebuild_page(
     cache: FontCache,
     cfg: JobConfig,
     ocr: OcrPage,
+    fallback_regions: list | None = None,
 ) -> PageResult:
-    """Reconstruye una página: texto vectorial en posiciones originales + figuras."""
+    """Reconstruye una página: texto vectorial en posiciones originales + figuras.
+
+    ``fallback_regions`` son rectángulos (px) de líneas/regiones cuyo OCR no es
+    fiable: se embeben como imagen en lugar de texto.
+    """
     page = new_output_page(out_doc, src_page)
     fig_rects = [f.bbox for f in figures]
     n_figures = (
@@ -293,7 +361,13 @@ def rebuild_page(
         if cfg.keep_figures
         else 0
     )
+    fallback_regions = fallback_regions or []
+    n_fallback = _embed_fallback_regions(page, img, fallback_regions, cfg.image_quality) if fallback_regions else 0
 
+    for rule in layout.rules:
+        page.draw_rect(img.rect_pt(rule.bbox), color=None, fill=(0, 0, 0))
+
+    body_fs_pt = layout.body_font_px * img.sy if layout.body_font_px > 0 else 0.0
     n_lines = 0
     for block in layout.blocks:
         if _block_mostly_inside_figure(block, fig_rects):
@@ -306,8 +380,10 @@ def rebuild_page(
             for line in block.lines:
                 if line.kind == "rule":
                     page.draw_rect(img.rect_pt(line.bbox), color=None, fill=(0, 0, 0))
+                elif _in_fallback(line, fallback_regions):
+                    pass
                 else:
-                    _place_line(page, img, line, cache, cfg.placement)
+                    _place_line(page, img, line, cache, cfg.placement, body_fs_pt=body_fs_pt)
                 n_lines += 1
 
     return PageResult(
@@ -316,6 +392,6 @@ def rebuild_page(
         words=len(ocr.words),
         mean_conf=ocr.mean_conf,
         low_conf_ratio=sum(1 for w in ocr.words if w.conf < cfg.min_word_conf) / max(1, len(ocr.words)),
-        figures=n_figures,
+        figures=n_figures + n_fallback,
         lines=n_lines,
     )

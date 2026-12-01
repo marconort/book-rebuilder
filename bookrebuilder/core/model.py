@@ -20,6 +20,9 @@ class RawWord:
     conf: float
     block_hint: int = 0
     line_hint: int = 0
+    bold: bool = False
+    italic: bool = False
+    low_conf: bool = False
 
     @property
     def w(self) -> int:
@@ -63,6 +66,7 @@ class Line:
     bold: bool = False
     italic: bool = False
     kind: str = "body"
+    needs_refine: bool = False
 
     @property
     def text(self) -> str:
@@ -90,6 +94,7 @@ class PageLayout:
     img_w: int
     img_h: int
     body_font_px: float = 0.0
+    rules: list[Line] = field(default_factory=list)
 
 
 @dataclass
