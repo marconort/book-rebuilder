@@ -97,29 +97,29 @@ def _line_spans(words):
     return spans
 
 
-def _word_gaps_ok(img: PageImage, spans, cache: FontCache, fontset: FontSet, fs: float) -> bool:
-    """True si cada palabra renderizada no solapa a la siguiente más allá de un
-    pequeño margen (~5 % del tamaño de fuente, p. ej. -0,9 pt a 18 pt): un
-    solape leve es invisible y conserva la justificación. Si el solape es
-    grande (la fuente elegida es mucho más ancha que la del escaneo), los
-    glifos chocarían visiblemente y conviene colocar la línea completa con
-    espacios reales. La soldadura de tokens en la extracción NO depende de este
-    hueco: en modo palabra cada palabra se inserta con un espacio final real
-    ('palabra '), así el extractor siempre separa tokens (medido: sin espacio
-    se suelda hasta con hueco de +0,5 pt; con espacio final, no se suelda ni
-    con solape)."""
+def _word_layout(img: PageImage, line: Line, spans, cache: FontCache, fontset: FontSet, fs: float):
+    """Colocación palabra a palabra RE-JUSTIFICADA: distribuye el slack de la
+    línea (ancho original - suma de anchos renderizados) en gaps uniformes
+    entre palabras, como hacía el componedor original. Así el borde derecho
+    queda EXACTO (la última palabra termina en el x1 original) sea cual sea la
+    fuente digital, y cada palabra lleva espacio final real (los tokens nunca
+    se sueldan en la extracción). Devuelve (widths, gap) o None si la fuente es
+    más ancha que la línea original (slack insuficiente) -> colocación de línea."""
     words = [w for _, span_words in spans for w in span_words]
     widths: list[float] = []
+    space_w = 0.0
     for (bold, italic), span_words in spans:
         file = fontset.file_for(bold=bold, italic=italic)
         font, _, _ = cache.entry(file, bold, italic)
+        space_w = max(space_w, font.text_length(" ", fontsize=fs))
         widths.extend(font.text_length(w.text, fontsize=fs) for w in span_words)
-    min_gap = max(-0.05 * fs, -1.0)
-    for i in range(len(words) - 1):
-        gap = img.x_pt(words[i + 1].x0) - (img.x_pt(words[i].x0) + widths[i])
-        if gap < min_gap:
-            return False
-    return True
+    line_w = (line.bbox[2] - line.bbox[0]) * img.sx
+    avail = line_w - sum(widths)
+    n = len(words)
+    min_gap = max(0.25 * space_w, 0.4)
+    if n > 1 and avail >= (n - 1) * min_gap:
+        return widths, avail / (n - 1)
+    return None
 
 
 def _place_line(
@@ -138,13 +138,11 @@ def _place_line(
     Cada tramo (span) con estilo propio (negrita/cursiva) se dibuja en la x de
     su primera palabra, lo que conserva las cursivas/negritas incrustadas.
     Las líneas de cuerpo "llenas" (su x1 llega al borde derecho común) se colocan
-    palabra a palabra en sus x OCR originales: así se imita la justificación del
-    original (los huecos entre palabras ya vienen ensanchados en el escaneo).
-    PERO solo si ninguna palabra solapa a la siguiente más de un pequeño margen
-    (_word_gaps_ok, ~5 % del tamaño de fuente): si la fuente elegida es mucho más
-    ancha que la del escaneo se usa la colocación de línea con espacios reales.
-    En modo palabra cada palabra se inserta con un espacio final real, así la
-    extracción separa siempre los tokens aunque haya solape leve (R2).
+    palabra a palabra RE-JUSTIFICADAS (_word_layout): el slack de la línea se
+    distribuye en gaps uniformes, así el borde derecho queda exacto con
+    cualquier fuente digital y cada palabra lleva espacio final real (los
+    tokens nunca se sueldan en la extracción). Si la fuente es más ancha que la
+    línea original, se usa la colocación de línea completa con espacios reales.
     """
     words = line.words
     if not words or not "".join(w.text for w in words).strip():
@@ -153,7 +151,7 @@ def _place_line(
     base_pt = img.y_pt(line.baseline_px)
     if line.kind == "footnote" and body_fs_pt > 0:
         # la nota al pie usa su propio tamaño estimado (más pequeña que el cuerpo)
-        fs = _clamp(line.font_px * img.sy, 0.5 * body_fs_pt, body_fs_pt)
+        fs = _clamp(line.font_px * img.sy, 0.6 * body_fs_pt, body_fs_pt)
     elif line.kind in _BODY_KINDS and body_fs_pt > 0:
         fs = body_fs_pt
     else:
@@ -166,42 +164,51 @@ def _place_line(
             )
             fs = _line_font_size(font0, line.text, (line.bbox[2] - line.bbox[0]) * img.sx, fs)
     spans = _line_spans(words)
+    word_fit = None
     if (
-        line.kind in _BODY_KINDS
+        placement != "block"
+        and line.kind in _BODY_KINDS
         and justify_right_px > 0
         and len(words) >= 4
         and line.bbox[2] >= justify_right_px - 0.02 * img.w
-        and _word_gaps_ok(img, spans, cache, fontset, fs)
     ):
-        placement = "word"
-    for span_idx, ((bold, italic), span_words) in enumerate(spans):
-        file = fontset.file_for(bold=bold, italic=italic)
-        font, alias, fontfile = cache.entry(file, bold, italic)
-        if placement == "word":
+        word_fit = _word_layout(img, line, spans, cache, fontset, fs)
+    if word_fit is not None:
+        widths, gap = word_fit
+        x = img.x_pt(line.bbox[0])
+        i = 0
+        for (bold, italic), span_words in spans:
+            file = fontset.file_for(bold=bold, italic=italic)
+            font, alias, fontfile = cache.entry(file, bold, italic)
             for w in span_words:
                 page.insert_text(
-                    (img.x_pt(w.x0), base_pt),
+                    (x, base_pt),
                     w.text + " ",
                     fontname=alias,
                     fontfile=fontfile,
                     fontsize=fs,
                     color=(0, 0, 0),
                 )
-        else:
-            text = " ".join(w.text for w in span_words)
-            x = img.x_pt(span_words[0].x0)
-            if span_idx > 0:
-                space_w = font.text_length(" ", fontsize=fs)
-                text = " " + text
-                x -= space_w
-            page.insert_text(
-                (x, base_pt),
-                text,
-                fontname=alias,
-                fontfile=fontfile,
-                fontsize=fs,
-                color=(0, 0, 0),
-            )
+                x += widths[i] + gap
+                i += 1
+        return
+    for span_idx, ((bold, italic), span_words) in enumerate(spans):
+        file = fontset.file_for(bold=bold, italic=italic)
+        font, alias, fontfile = cache.entry(file, bold, italic)
+        text = " ".join(w.text for w in span_words)
+        x = img.x_pt(span_words[0].x0)
+        if span_idx > 0:
+            space_w = font.text_length(" ", fontsize=fs)
+            text = " " + text
+            x -= space_w
+        page.insert_text(
+            (x, base_pt),
+            text,
+            fontname=alias,
+            fontfile=fontfile,
+            fontsize=fs,
+            color=(0, 0, 0),
+        )
 
 
 def _wrap_height(font: pymupdf.Font, text: str, width_pt: float, fs: float, lineheight: float) -> float:

@@ -144,3 +144,29 @@ def test_apply_header_model_limpia_basura_y_numero_en_ok():
     assert fb == [], "la forma casa con la plantilla: no debe caer a imagen"
     assert hdr.words[0].text == "18 La doctrina del shock"
     assert any("plantilla" in n for n in notes)
+
+
+def test_sanitize_sin_modelo_limpia_basura():
+    hdr = Line(words=[_word("_ 21")], bbox=(500, 50, 700, 68), font_px=20.0, kind="header")
+    layout = _layout([hdr])
+    fb: list = []
+    notes = apply_header_model(layout, 2, None, fb)
+    assert fb == []
+    assert hdr.words[0].text == "21"
+    assert any("limpiada" in n for n in notes)
+
+
+def test_sanitize_no_quorum_por_paridad():
+    model = build_header_model(_samples())  # solo paridad con quórum según muestras
+    assert model is not None
+    hdr = Line(words=[_word("~= VUE D'ENSEMBLE _ 21")], bbox=(100, 50, 700, 68), font_px=20.0, kind="header")
+    layout = _layout([hdr])
+    fb: list = []
+    apply_header_model(layout, 0, model, fb)  # paridad 0 sí tiene plantilla en _samples
+    # fuerza no_quorum con paridad sin plantilla
+    hdr2 = Line(words=[_word("~= OTRO _ 99")], bbox=(100, 50, 700, 68), font_px=20.0, kind="header")
+    layout2 = _layout([hdr2])
+    notes = apply_header_model(layout2, 1, model, fb) if 1 not in model.templates else []
+    if 1 not in model.templates:
+        assert hdr2.words[0].text == "OTRO 99"
+        assert any("limpiada" in n for n in notes)

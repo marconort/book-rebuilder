@@ -401,9 +401,9 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                         fb_region = _refine_footnote_region(engine, gray_ocr, layout, cfg.language, cfg.min_word_conf)
                         if fb_region is not None and fb_region not in fallback_regions:
                             fallback_regions.append(fb_region)
-                header_notes: list[str] = []
-                if header_model is not None:
-                    header_notes = apply_header_model(layout, index, header_model, fallback_regions)
+                # siempre se ejecuta: con modelo valida/corrige por plantilla;
+                # sin modelo (pocas páginas) al menos limpia la basura del OCR
+                header_notes: list[str] = apply_header_model(layout, index, header_model, fallback_regions)
                 if cfg.keep_figures:
                     if scale > 1.0:
                         ocr_native = OcrPage(

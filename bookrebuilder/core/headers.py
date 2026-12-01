@@ -20,7 +20,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from statistics import median
 
-from .model import Line, PageLayout, RawWord
+from .model import Block, Line, PageLayout, RawWord
 
 MIN_SAMPLES = 4
 QUORUM_MIN_VOTES = 2
@@ -53,9 +53,14 @@ def _shape(text: str) -> str:
     return " ".join(sorted("n" if tok.isdigit() else tok for tok in _tokens(text)))
 
 
+_JUNK_CHARS = set("~=^°|\\/_")
+
+
 def _clean_text(text: str) -> str:
-    """Texto de cabecera limpio: solo tokens de palabra, sin basura del OCR."""
-    return " ".join(re.findall(r"[^\W_]+", text))
+    """Limpia la basura del OCR en cabeceras ('~=', '_' suelto, '1/') conservando
+    los tokens con caracteres alfanuméricos y la puntuación normal ('—')."""
+    cleaned = "".join(ch for ch in text if ch not in _JUNK_CHARS)
+    return " ".join(cleaned.split())
 
 
 def _fix_number_text(text: str, expected: int) -> str:
@@ -156,15 +161,16 @@ def apply_header_model(layout: PageLayout, index: int, model: HeaderModel | None
     - líneas de tamaño de título dentro de la zona de cabecera no se tocan.
     Devuelve notas para el informe.
     """
-    if model is None or not model.templates:
-        return []
     notes: list[str] = []
+    if model is None or not model.templates:
+        return _sanitize_header_lines(layout, notes)
     body = layout.body_font_px
     for block in layout.blocks:
         for line in block.lines:
             if line.kind == "page_number":
                 exp = model.expected_number(index)
                 if exp is None:
+                    _sanitize_header_lines(_single_block_layout(line), notes)
                     continue
                 if first_number(line.text) != str(exp):
                     _replace_words(line, str(exp))
@@ -175,7 +181,9 @@ def apply_header_model(layout: PageLayout, index: int, model: HeaderModel | None
             if body > 0 and line.font_px > body * _TITLE_RATIO:
                 continue
             verdict = model.check(index, line.text)
-            if verdict == "mismatch":
+            if verdict == "no_quorum":
+                _sanitize_header_lines(_single_block_layout(line), notes)
+            elif verdict == "mismatch":
                 if line.bbox not in fallback_regions:
                     fallback_regions.append(line.bbox)
                 notes.append(
@@ -192,4 +200,26 @@ def apply_header_model(layout: PageLayout, index: int, model: HeaderModel | None
                 if cleaned and cleaned != line.text:
                     _replace_words(line, cleaned)
                     notes.append(f"cabecera normalizada con la plantilla de su paridad: {cleaned!r}")
+    return notes
+
+
+def _single_block_layout(line: Line) -> PageLayout:
+    return PageLayout(blocks=[Block(lines=[line], bbox=line.bbox)], img_w=1, img_h=1, body_font_px=0.0)
+
+
+def _sanitize_header_lines(layout: PageLayout, notes: list[str]) -> list[str]:
+    """Sin plantilla disponible (pocas páginas muestreadas), al menos se limpia
+    la basura del OCR ('~=', '_' suelto) de cabeceras, pies y números de página."""
+    for block in layout.blocks:
+        for line in block.lines:
+            if line.kind not in ("header", "footer", "page_number"):
+                continue
+            cleaned = _clean_text(line.text)
+            if line.kind == "page_number":
+                digits = "".join(ch for ch in cleaned if ch.isdigit())
+                if digits:
+                    cleaned = digits
+            if cleaned and cleaned != line.text:
+                _replace_words(line, cleaned)
+                notes.append(f"cabecera limpiada de basura OCR: {cleaned!r}")
     return notes

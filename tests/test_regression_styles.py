@@ -90,8 +90,8 @@ def test_e2e_extracted_tokens_match_ocr_words(scanned_pdf, tmp_path):
 
 def test_justified_body_line_places_words_at_original_x():
     """Una línea de cuerpo que llega al borde derecho común se coloca palabra a
-    palabra en sus x OCR (imita la justificación del original); una línea corta
-    sigue en colocación de línea y el texto sigue siendo buscable."""
+    palabra re-justificada (gaps uniformes con la fuente digital: borde derecho
+    exacto y tokens separados); una línea corta sigue en colocación de línea."""
     fs = resolve_font_set("DejaVu Serif")
     assert fs.regular is not None
     cache = FontCache(fs)
@@ -107,10 +107,15 @@ def test_justified_body_line_places_words_at_original_x():
         x += w_px + 50  # hueco de ~12pt entre palabras (justificación del original)
     line = Line(words=words, bbox=(300, 400, int(x), 440), font_px=40, baseline_px=435)
     _place_line(page, img, line, cache, "line", body_fs_pt=12.0, justify_right_px=line.bbox[2])
-    got = {w[4]: w[0] for w in page.get_text("words")}
+    got = {w[4]: (w[0], w[2]) for w in page.get_text("words")}
     for w in words:
         assert w.text in got, f"{w.text!r} no está como token aparte: {list(got)}"
-        assert abs(got[w.text] - w.x0 * img.sx) < 1.5, f"{w.text!r} no placed en su x original"
+    # re-justificación: borde izquierdo y derecho exactos, palabras dentro de la línea
+    assert abs(min(v[0] for v in got.values()) - line.bbox[0] * img.sx) < 1.5
+    assert abs(max(v[1] for v in got.values()) - line.bbox[2] * img.sx) < 1.5
+    for w in words:
+        x0, _ = got[w.text]
+        assert line.bbox[0] * img.sx - 1.5 <= x0 <= line.bbox[2] * img.sx
     # línea corta (no llega al borde derecho): colocación de línea, tokens separados
     short = [
         RawWord(text="fin", x0=300, y0=500, x1=340, y1=540, conf=95),

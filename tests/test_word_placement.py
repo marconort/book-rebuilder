@@ -42,48 +42,26 @@ def _render(line: Line) -> pymupdf.Page:
     return page
 
 
-def test_tight_gaps_fall_back_to_line_placement_and_stay_searchable():
-    texts = ["uno", "dos", "tres", "cuatro", "cinco", "seis"]
-    line = _line(texts, gap_px=30)  # la fuente renderiza cada palabra mas ancha que 30 px
-    page = _render(line)
-    words = [w[4] for w in page.get_text("words")]
-    assert words == texts
-
-
-def test_wide_gaps_use_word_placement_at_original_x():
+def test_full_line_is_rejustified_with_exact_right_edge():
+    """Línea llena (llega al borde derecho): colocación palabra a palabra con el
+    slack distribuido en gaps uniformes -> borde derecho EXACTO en el x1 original
+    y tokens separados en la extracción (espacio final real por palabra)."""
     texts = ["uno", "dos", "tres", "agua", "sal"]
     line = _line(texts, gap_px=200)
     page = _render(line)
     words = page.get_text("words")
     assert [w[4] for w in words] == texts
-    x0s = [w[0] for w in words]
-    for got, w in zip(x0s, line.words, strict=True):
-        assert abs(got - w.x0 * S) < 2.0
+    x1_last = max(w[2] for w in words)
+    assert abs(x1_last - line.bbox[2] * S) < 1.5, f"borde derecho {x1_last:.1f} vs original {line.bbox[2] * S:.1f}"
+    x0_first = min(w[0] for w in words)
+    assert abs(x0_first - line.bbox[0] * S) < 1.5
 
 
-def test_small_overlap_keeps_word_placement_and_still_separates_tokens():
-    """Solape leve (~0,5 pt por palabra) permitido: se conserva la justificación
-    (x originales) y aun así la extracción separa tokens gracias al espacio
-    final real que se inserta con cada palabra en modo palabra."""
-    import pymupdf
-
-    from bookrebuilder.core.fonts import resolve_font_set
-
-    font = pymupdf.Font(fontfile=str(resolve_font_set("DejaVu Serif").regular))
-    fs = 12.0
-    texts = ["uno", "dos", "tres", "agua", "sal"]
-    words = []
-    x = 100.0  # px
-    y0 = 200
-    for t in texts:
-        w_px = max(10, int(len(t) * 22))
-        x0 = round(x)
-        words.append(RawWord(text=t, x0=x0, y0=y0, x1=x0 + w_px, y1=y0 + 40, conf=95.0))
-        x += font.text_length(t, fontsize=fs) / S - 0.3 / S  # solape de ~0,3 pt
-    line = Line(words=words, bbox=(100, y0, words[-1].x1, y0 + 40), font_px=50.0, baseline_px=y0 + 38, kind="body")
+def test_tight_gaps_fall_back_to_line_placement_and_stay_searchable():
+    """Si la fuente renderiza las palabras más anchas que la línea original (slack
+    negativo), se usa colocación de línea completa con espacios reales."""
+    texts = ["uno", "dos", "tres", "cuatro", "cinco", "seis"]
+    line = _line(texts, gap_px=30)
     page = _render(line)
-    extracted = page.get_text("words")
-    assert [w[4] for w in extracted] == texts
-    x0s = [w[0] for w in extracted]
-    for got, w in zip(x0s, line.words, strict=True):
-        assert abs(got - w.x0 * S) < 2.0
+    words = [w[4] for w in page.get_text("words")]
+    assert words == texts
