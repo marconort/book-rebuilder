@@ -213,6 +213,13 @@ p3/p4/p5/p7 con 66-76 % de tokens por soldadura):
   (`* † ‡ 1. 2)` aunque la altura de caja sea igual a la del cuerpo — las capas de ocrmypdf tienen
   alturas uniformes; `_place_line` les asigna su propio tamaño (clamp [50 %, 100 %] del cuerpo) en
   vez del cuantizado del cuerpo.
+- **Cursiva por proyección vertical** (post-vidal-prueba3): `_line_slant` mide el sesgo
+  esquivando la línea por cada ángulo y maximizando la concentración de la proyección en columnas.
+  El método anterior (borde izquierdo por fila) daba **falsas cursivas con acentos y versales**
+  (en vidal-prueba3: 4 líneas rectas marcadas, pendientes hasta −1,1). Medido: recto con acentos →
+  θ≈0; cursiva real → θ≈0,2-0,3. Umbral `θ >= max(0,15, mediana_página + 0,10)` y se excluyen
+  líneas en versales (>90 % mayúsculas). Verificado: vidal 0 cursivas (antes 4 falsas), naomi p7
+  sigue detectando las reales (Commanding Heights...).
 - **Fix vidal-2** (post-vidal-prueba2): (a) las líneas "llenas" se colocan palabra a palabra
   **re-justificadas** (`_word_layout`): el slack (ancho original − suma de anchos renderizados) se
   reparte en gaps uniformes → borde derecho EXACTO con cualquier fuente (con x OCR fijas el borde
