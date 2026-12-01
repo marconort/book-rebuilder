@@ -312,9 +312,11 @@ def _classify(line: Line, img_h: int, body_font_px: float) -> str:
 
 
 def _detect_column_boundaries(lines: list[Line], img_w: int) -> list[float]:
-    """Detecta los huecos verticales que separan columnas (a partir de los bordes
-    izquierdos de las líneas). Devuelve las x de los límites entre columnas."""
-    x0s = sorted(ln.bbox[0] for ln in lines if ln.bbox[2] - ln.bbox[0] < 0.9 * img_w)
+    """Detecta los huecos verticales que separan columnas a partir de los bordes
+    izquierdos de las líneas de CUERPO/TÍTULO (cabeceras, pies y notas no cuentan:
+    creaban columnas fantasma y rompían el orden de lectura, H5)."""
+    body_lines = [ln for ln in lines if ln.kind in ("body", "title")]
+    x0s = sorted(ln.bbox[0] for ln in body_lines if ln.bbox[2] - ln.bbox[0] < 0.9 * img_w)
     if not x0s:
         return []
     boundaries: list[float] = []

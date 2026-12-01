@@ -125,3 +125,15 @@ def test_italic_no_false_positives_on_noisy_short_line():
     assert flags["cursiva"] is True
     assert flags["normal"] is False
     assert flags["corta"] is False
+
+
+def test_footnote_block_reads_after_body():
+    words = []
+    for i in range(10):
+        words.append(_word(f"linea cuerpo {i} texto normal del parrafo", 100, 100 + i * 30, 400, 128 + i * 30))
+    words.append(_word("1 nota al pie pequena", 100, 700, 320, 720, conf=90))
+    ocr = OcrPage(words=words, img_w=600, img_h=800)
+    layout = build_layout(ocr, binary=None, min_conf=40.0)
+    texts = [" ".join(ln.text for ln in b.lines) for b in layout.blocks]
+    assert any("linea cuerpo" in t for t in texts)
+    assert texts[-1].strip().startswith("1 nota"), f"la nota debe ir al final: {texts}"
