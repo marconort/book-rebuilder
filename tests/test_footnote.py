@@ -56,3 +56,18 @@ def test_region_keeps_old_when_reocr_worse_and_old_ok():
     assert res is None, "si el re-OCR empeora y la nota era buena, se conserva lo anterior"
     fn_lines = [ln for b in layout.blocks for ln in b.lines if ln.kind == "footnote"]
     assert [ln.text for ln in fn_lines] == ["buena", "bien"]
+
+
+def test_fallback_covers_page_guard():
+    from bookrebuilder.core.model import Block, Line, PageLayout
+    from bookrebuilder.core.pipeline import _fallback_covers_page
+
+    def line(y):
+        return Line(words=[RawWord(text="x", x0=0, y0=y, x1=50, y1=y + 20, conf=90)], bbox=(0, y, 100, y + 20))
+
+    lines = [line(100 + i * 40) for i in range(10)]
+    layout = PageLayout(blocks=[Block(lines=lines, bbox=(0, 100, 100, 500))], img_w=600, img_h=800)
+    assert _fallback_covers_page(layout, []) is False
+    assert _fallback_covers_page(layout, [(0, 100, 100, 140)]) is False
+    big = [(0, 90, 100, 490)]
+    assert _fallback_covers_page(layout, big) is True

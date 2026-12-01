@@ -43,10 +43,11 @@ def plantilla(text: str) -> str:
 
 
 def _shape(text: str) -> str:
-    """Forma de la cabecera por tokens: cada token que sea solo dígitos pasa a N y
-    se ignora la puntuación pegada ('Agradecimientos 1/' -> 'agradecimientos n')."""
+    """Forma de la cabecera por tokens ORDENADOS (insensible al orden de lectura
+    del OCR): cada token que sea solo dígitos pasa a n y se ignora la puntuación
+    pegada ('Agradecimientos 1/' -> 'agradecimientos n')."""
     toks = re.findall(r"\w+", sin_tildes(text))
-    return " ".join("n" if tok.isdigit() else tok for tok in toks)
+    return " ".join(sorted("n" if tok.isdigit() else tok for tok in toks))
 
 
 def _fix_number_text(text: str, expected: int) -> str:

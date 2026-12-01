@@ -28,8 +28,8 @@ _BOLD_FACTOR_PAGE = 1.50
 _BOLD_FACTOR_LINE = 1.40
 _BOLD_MIN_WORD_LEN = 4
 _TITLE_RATIO = 1.35
-_ITALIC_SLOPE_MIN = 0.10
-_ITALIC_SLOPE_REL = 0.06
+_ITALIC_SLOPE_MIN = 0.45
+_ITALIC_SLOPE_REL = 0.25
 _ITALIC_MIN_WORD_H = 5
 FOOTNOTE_ZONE_FRAC = 0.80
 _FOOTNOTE_SIZE_RATIO = 0.9
@@ -219,11 +219,13 @@ def _line_slant(binary: np.ndarray, bbox) -> float | None:
 
 
 def mark_italic(lines: list[Line], binary: np.ndarray | None) -> None:
-    """Marca cursiva SOLO a nivel de línea: sesgo del borde izquierdo de toda la
-    línea, umbral negativo relativo a la mediana de página. La detección por
-    palabra está desactivada a propósito: medido sobre escaneos reales, el slant
-    por palabra está INVERTIDO (las palabras rectas miden más "cursivas" que las
-    cursivas reales), así que ningún umbral las separa (auditoría PR #2).
+    """Marca cursiva SOLO a nivel de línea y con EVIDENCIA FUERTE: sesgo del
+    borde izquierdo de toda la línea <= -0,45 absoluto y <= mediana de página
+    - 0,25. En escaneos reales de baja calidad las líneas rectas miden hasta
+    ~-0,40 (ruido de escaneo), mientras que las cursivas reales miden <= -0,6;
+    por debajo de -0,45 no hay falsos. La detección por palabra está
+    desactivada a propósito: el slant por palabra está INVERTIDO (las palabras
+    rectas miden más "cursivas" que las reales, auditoría PR #2).
     Limitación conocida: las cursivas incrustadas en un párrafo recto quedan
     como redonda hasta que exista un detector con señal válida."""
     if binary is None:
@@ -288,11 +290,41 @@ def _overlaps_line(bbox: tuple[float, float, float, float], lines: list[Line]) -
     return False
 
 
+def _row_isolation(binary: np.ndarray, x: int, y: int, w: int, h: int) -> float:
+    """Fracción de la tinta de las filas del componente que cae dentro de su
+    propio rango x: ~1.0 si el componente es la única tinta de esas filas (un
+    filete aislado), y baja si comparte fila con el resto de una línea de texto
+    (serifs/fragmentos, R10)."""
+    band = binary[y : y + h, :]
+    total = int((band > 0).sum())
+    if total == 0:
+        return 0.0
+    inside = int((band[:, x : x + w] > 0).sum())
+    return inside / total
+
+
+def _clear_above(binary: np.ndarray, x: int, y: int, w: int, img_h: int) -> bool:
+    """True si la banda inmediatamente superior al componente está vacía dentro
+    de su rango x: un filete real va precedido de un hueco en blanco; una fila de
+    serifs va pegada al cuerpo de las letras (tinta justo encima). La banda
+    termina en y-1 porque el abierto desplaza el componente 1 px hacia abajo."""
+    d = max(10, int(0.004 * img_h))
+    band = binary[max(0, y - d) : max(0, y - 1), x : x + w]
+    if band.size == 0:
+        return True
+    return (band > 0).mean() < 0.02
+
+
 def detect_rules(binary: np.ndarray, img_w: int, img_h: int, existing: list[Line]) -> list[Line]:
     """Detecta filetes horizontales por morfología (líneas finas y anchas de tinta)
-    aunque el OCR no haya producido ninguna palabra para ellos. A prueba de
-    serifs: densidad > 50% del bbox + exclusión por solape con las líneas de
-    texto + ancho mínimo relajado para componentes casi sólidos."""
+    aunque el OCR no haya producido ninguna palabra para ellos.
+
+    A prueba de serifs (R10) y de líneas de texto no reclamadas por el OCR: un
+    componente solo se acepta como filete si es la única tinta de sus filas
+    (aislamiento de fila >= 60 %), aunque su bbox solape el de una línea OCR
+    (el filete de la nota al pie de p8 queda dentro del bbox de la primera
+    línea de la nota). Densidad > 50% del bbox + ancho mínimo relajado para
+    componentes casi sólidos."""
     import cv2
 
     kw = max(15, img_w // 50)
@@ -305,7 +337,11 @@ def detect_rules(binary: np.ndarray, img_w: int, img_h: int, existing: list[Line
         if not _is_rule_component(w, h, area, img_w, img_h):
             continue
         bbox = (float(x), float(y), float(x + w), float(y + h))
-        if _overlaps_line(bbox, existing):
+        if any(e.kind == "rule" and e.bbox == bbox for e in existing):
+            continue
+        if _row_isolation(binary, x, y, w, h) < 0.6:
+            continue
+        if not _clear_above(binary, x, y, w, img_h):
             continue
         rules.append(Line(words=[], bbox=bbox, kind="rule"))
     return rules
@@ -396,11 +432,21 @@ def _sort_blocks_reading_order(blocks: list[Block], lines: list[Line], img_w: in
     return rest + sorted(foot, key=lambda b: b.bbox[1])
 
 
-def build_layout(ocr: OcrPage, binary: np.ndarray | None = None, min_conf: float = 40.0) -> PageLayout:
+def build_layout(
+    ocr: OcrPage,
+    binary: np.ndarray | None = None,
+    min_conf: float = 40.0,
+    native_binary: np.ndarray | None = None,
+    native_scale: float = 1.0,
+) -> PageLayout:
     """Construye la jerarquía líneas/bloques de una página OCR, en orden de lectura.
 
     Las palabras con confianza entre ``_LOW_CONF_FLOOR`` y ``min_conf`` se
     conservan pero se marcan ``low_conf`` (nunca se pierden silenciosamente).
+    Si se pasa ``native_binary`` (binario a resolución nativa) con
+    ``native_scale`` > 1, los filetes morfológicos se detectan a resolución
+    nativa (un filete fino de 1-2 px puede perderse al reescalar el binario a
+    dpi de OCR) y sus bboxes se reescalan a la escala de ``ocr``.
     """
     words = [w for w in ocr.words if w.text.strip() and w.conf >= _LOW_CONF_FLOOR]
     for w in words:
@@ -417,7 +463,14 @@ def build_layout(ocr: OcrPage, binary: np.ndarray | None = None, min_conf: float
         low_ratio = sum(1 for w in ln.words if w.low_conf) / max(1, len(ln.words))
         ln.needs_refine = ln.kind in ("header", "footer", "page_number", "footnote") or low_ratio > 0.3
     text_rules = [ln for ln in lines if ln.kind == "rule"]
-    morph_rules = detect_rules(binary, ocr.img_w, ocr.img_h, lines) if binary is not None else []
+    if native_binary is not None and native_scale > 1.0:
+        nh, nw = native_binary.shape[:2]
+        morph_rules = [
+            Line(words=[], bbox=tuple(v * native_scale for v in r.bbox), kind="rule")
+            for r in detect_rules(native_binary, nw, nh, lines)
+        ]
+    else:
+        morph_rules = detect_rules(binary, ocr.img_w, ocr.img_h, lines) if binary is not None else []
     rules = text_rules + morph_rules
     blocks = group_blocks([ln for ln in lines if ln.kind != "rule"])
     blocks = _merge_footnote_block(blocks)

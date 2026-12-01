@@ -25,18 +25,38 @@ def _token(text: str) -> str:
 
 def _ordered_token_ratio(ref: list[str], out: list[str]) -> float:
     """Fracción de tokens de ``ref`` presentes en ``out`` en el mismo orden
-    (emparejamiento voraz con dos punteros, O(n+m))."""
+    (emparejamiento voraz con dos punteros). Si un token no aparece, el puntero
+    NO se adelanta hasta el final: los siguientes tokens aún pueden casar."""
     if not ref:
         return 1.0
     j = 0
     matched = 0
     for tok in ref:
-        while j < len(out) and out[j] != tok:
-            j += 1
-        if j < len(out):
-            matched += 1
-            j += 1
+        try:
+            p = out.index(tok, j)
+        except ValueError:
+            continue
+        matched += 1
+        j = p + 1
     return matched / len(ref)
+
+
+def _styled_span_count(layout: PageLayout) -> int:
+    """Número de tramos con estilo (negrita/cursiva) en líneas de cuerpo/título,
+    contando RUNS de palabras consecutivas con estilo (igual que los spans que
+    emite el renderer y que cuenta la batería verificar_salida.py)."""
+    count = 0
+    for b in layout.blocks:
+        for ln in b.lines:
+            if ln.kind not in ("body", "title"):
+                continue
+            prev_styled = False
+            for w in ln.words:
+                styled = w.bold or w.italic
+                if styled and not prev_styled:
+                    count += 1
+                prev_styled = styled
+    return count
 
 
 def output_gate_failures(ocr: OcrPage, layout: PageLayout, cfg: JobConfig) -> list[str]:
@@ -50,11 +70,9 @@ def output_gate_failures(ocr: OcrPage, layout: PageLayout, cfg: JobConfig) -> li
     bad_bars = [r for r in layout.rules if (r.bbox[1] + r.bbox[3]) / 2 < foot_y]
     if bad_bars:
         fails.append(f"{len(bad_bars)} barra(s) fuera de la zona de notas")
-    body_words = [w for b in layout.blocks for ln in b.lines if ln.kind in ("body", "title") for w in ln.words]
-    styled = [w for w in body_words if w.bold or w.italic]
-    allowed = min(cfg.out_max_styled_words, max(1, int(cfg.out_max_styled_ratio * len(body_words))))
-    if len(styled) > allowed:
-        fails.append(f"{len(styled)} palabras con estilo en el cuerpo (umbral {allowed})")
+    styled = _styled_span_count(layout)
+    if styled > cfg.out_max_styled_words:
+        fails.append(f"{styled} spans con estilo en el cuerpo (umbral {cfg.out_max_styled_words})")
     ref_tokens = [_token(w.text) for w in ocr.words if w.text.strip()]
     out_tokens = [_token(w.text) for b in layout.blocks for ln in b.lines for w in ln.words if w.text.strip()]
     if ref_tokens:

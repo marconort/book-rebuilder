@@ -36,7 +36,7 @@ from .model import Block, FigureRegion, Line, OcrPage, PageLayout, PageResult, R
 from .ocr import get_engine
 from .pdf_analyzer import analyze_document
 from .quality import evaluate_page
-from .rebuild import FontCache, insert_fallback_image, new_output_page, rebuild_page
+from .rebuild import FontCache, _in_fallback, insert_fallback_image, new_output_page, rebuild_page
 from .renderer import PageImage, render_page
 
 
@@ -204,6 +204,17 @@ def _refine_footnote_region(engine, gray, layout: PageLayout, language: str, min
     return bbox if old_mean < min_conf else None
 
 
+def _fallback_covers_page(layout: PageLayout, fallback_regions: list) -> bool:
+    """True si las regiones fallback cubren > 90 % de las líneas de texto: la
+    página quedaría casi vacía de texto vectorial, así que es mejor conservarla
+    como imagen completa."""
+    total = sum(len(b.lines) for b in layout.blocks)
+    if total == 0:
+        return False
+    n_fb = sum(1 for b in layout.blocks for ln in b.lines if _in_fallback(ln, fallback_regions))
+    return n_fb / total > 0.9
+
+
 def run_job(cfg: JobConfig, progress_cb=None) -> Report:
     """Ejecuta un trabajo de reconstrucción completo y devuelve el informe."""
     t0 = time.monotonic()
@@ -315,7 +326,9 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                     binary_ocr = cv2.resize(binary_native, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
                 else:
                     binary_ocr = binary_native
-                layout = build_layout(ocr, binary_ocr, min_conf=cfg.min_word_conf)
+                layout = build_layout(
+                    ocr, binary_ocr, min_conf=cfg.min_word_conf, native_binary=binary_native, native_scale=scale
+                )
                 fallback_regions: list = []
                 footnote_dubious = any(
                     ln.kind == "footnote" and (ln.needs_refine or any(w.low_conf for w in ln.words))
@@ -379,6 +392,11 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                 else:
                     figures = []
                 action, notes = evaluate_page(ocr, w_info, cfg, layout)
+                if action == "text" and fallback_regions and _fallback_covers_page(layout, fallback_regions):
+                    action = "image_fallback"
+                    notes = notes + [
+                        "REVISAR: >90 % de las líneas cayó en fallback de región; página conservada como imagen completa"
+                    ]
 
                 _progress(progress_cb, "reconstrucción", page_no, total, f"Reconstruyendo página {page_no}/{total}")
                 if action == "text":

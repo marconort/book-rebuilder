@@ -106,18 +106,36 @@ def test_bar_inside_footnote_zone_is_allowed():
     assert action == "text"
 
 
-def test_too_many_styled_words_forces_fallback():
+def _multi_line_layout(n_lines: int, styled_lines: int) -> PageLayout:
+    lines = []
+    for i in range(n_lines):
+        w = _word(f"pal{i}", x0=0, y0=200 + i * 40, bold=i < styled_lines)
+        lines.append(
+            Line(
+                words=[w, _word(f"mas{i}", x0=80, y0=200 + i * 40)],
+                bbox=(0, 200 + i * 40, 200, 218 + i * 40),
+                kind="body",
+            )
+        )
+    return PageLayout(
+        blocks=[Block(lines=lines, bbox=(0, 200, 200, 200 + n_lines * 40))], img_w=IMG_W, img_h=IMG_H, body_font_px=20.0
+    )
+
+
+def test_too_many_styled_spans_forces_fallback():
     cfg = _cfg()
-    words = _body_words(100, styled=25)
-    action, notes = evaluate_page(_ocr(words), _info(), cfg, _layout(words))
+    layout = _multi_line_layout(30, styled_lines=25)
+    ocr_words = [w for b in layout.blocks for ln in b.lines for w in ln.words]
+    action, notes = evaluate_page(_ocr(ocr_words), _info(), cfg, layout)
     assert action == "image_fallback"
     assert any("estilo" in n for n in notes)
 
 
-def test_few_styled_words_allowed():
+def test_few_styled_spans_allowed():
     cfg = _cfg()
-    words = _body_words(100, styled=5)
-    fails = output_gate_failures(_ocr(words), _layout(words), cfg)
+    layout = _multi_line_layout(30, styled_lines=5)
+    ocr_words = [w for b in layout.blocks for ln in b.lines for w in ln.words]
+    fails = output_gate_failures(_ocr(ocr_words), layout, cfg)
     assert fails == []
 
 

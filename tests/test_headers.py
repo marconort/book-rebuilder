@@ -46,7 +46,7 @@ def test_build_header_model_vota_por_paridad_y_calcula_offset():
     model = build_header_model(_samples())
     assert model is not None
     assert model.templates[0] == "agradecimientos n"
-    assert model.templates[1] == "n la doctrina del shock"
+    assert model.templates[1] == "del doctrina la n shock", "la forma es de tokens ordenados"
     assert model.offsets == {0: 15, 1: 15}
     assert model.expected_number(2) == 17
     assert model.expected_number(3) == 18

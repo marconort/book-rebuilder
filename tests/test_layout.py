@@ -73,7 +73,7 @@ def test_italic_slant_detection():
     h, w = 800, 600
     binary = np.zeros((h, w), np.uint8)
     for y in range(100, 170):
-        x = 200 - int((y - 100) * 0.3)
+        x = 200 - int((y - 100) * 0.6)
         binary[y, x : x + 6] = 255
     for y in range(300, 370):
         binary[y, 100:106] = 255
@@ -108,7 +108,7 @@ def test_italic_no_false_positives_on_noisy_short_line():
     h, w = 800, 600
     binary = np.zeros((h, w), np.uint8)
     for y in range(100, 170):
-        x = 200 - int((y - 100) * 0.3)
+        x = 200 - int((y - 100) * 0.6)
         binary[y, x : x + 6] = 255
     for y in range(300, 370):
         binary[y, 100:106] = 255
@@ -139,9 +139,10 @@ def test_footnote_block_reads_after_body():
     assert texts[-1].strip().startswith("1 nota"), f"la nota debe ir al final: {texts}"
 
 
-def test_detect_rules_excludes_by_overlap_not_center():
-    """Un componente cuyo CENTRO queda fuera del bbox de línea pero que solapa
-    la línea debe excluirse (serifs de letras, R10); antes solo se miraba el centro."""
+def test_detect_rules_rejects_fragment_sharing_row_with_text():
+    """Un fragmento de tinta que comparte sus filas con una línea de texto
+    (serifs, R10) se rechaza por AISLAMIENTO DE FILA aunque solape el bbox de
+    la línea y aunque el OCR no haya reclamado la línea."""
     import cv2
     import numpy as np
 
@@ -149,14 +150,16 @@ def test_detect_rules_excludes_by_overlap_not_center():
 
     binary = np.zeros((1400, 1000), np.uint8)
     cv2.rectangle(binary, (600, 1200), (900, 1203), 255, -1)
-    line = Line(words=[_word("texto", 800, 1190, 1000, 1240)], bbox=(800, 1190, 1000, 1240))
+    cv2.rectangle(binary, (400, 1195), (1400, 1235), 255, -1)
+    line = Line(words=[_word("texto", 400, 1195, 1400, 1235)], bbox=(400, 1195, 1400, 1235))
     rules = detect_rules(binary, 1000, 1400, [line])
-    assert rules == [], f"componente solapado con línea debe excluirse: {rules}"
+    assert rules == [], f"fragmento que comparte fila con texto no es filete: {rules}"
 
 
-def test_detect_rules_keeps_rule_above_footnote_line():
-    """El filete real de la nota al pie queda FUERA (arriba) del bbox de la
-    línea de la nota: debe detectarse."""
+def test_detect_rules_keeps_rule_overlapping_line_bbox():
+    """El filete real de la nota al pie (p8) queda DENTRO del bbox de la primera
+    línea de la nota (el OCR traga el filete): debe detectarse igualmente porque
+    es la única tinta de sus filas."""
     import cv2
     import numpy as np
 
@@ -165,10 +168,25 @@ def test_detect_rules_keeps_rule_above_footnote_line():
     binary = np.zeros((1400, 1000), np.uint8)
     cv2.rectangle(binary, (100, 1180), (900, 1183), 255, -1)
     cv2.putText(binary, "1 nota al pie de pagina", (100, 1230), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 255, 2)
-    line = Line(words=[_word("1 nota al pie", 100, 1210, 500, 1240)], bbox=(100, 1210, 500, 1240))
+    line = Line(words=[_word("1 nota al pie", 100, 1175, 900, 1240)], bbox=(100, 1175, 900, 1240))
     rules = detect_rules(binary, 1000, 1400, [line])
     assert len(rules) == 1
     assert abs(rules[0].bbox[1] - 1180) <= 2
+
+
+def test_detect_rules_unclaimed_text_line_produces_no_rules():
+    """Línea de texto SIN reclamar por el OCR (existing vacío): sus fragmentos
+    comparten fila con el resto de la línea -> 0 filetes (R10)."""
+    import cv2
+    import numpy as np
+
+    from bookrebuilder.core.layout import detect_rules
+
+    binary = np.zeros((1400, 1000), np.uint8)
+    for y in range(300, 340, 4):
+        cv2.putText(binary, "parrafo de texto normal del libro", (100, y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 255, 2)
+    rules = detect_rules(binary, 1000, 1400, [])
+    assert rules == [], f"texto no reclamado no debe producir filetes: {rules}"
 
 
 def test_detect_rules_relaxed_width_for_near_solid():
@@ -221,7 +239,7 @@ def test_italic_is_line_level_only():
         x = 250 - int((y - 300) * 0.3)
         binary[y, x : x + 30] = 255
     for y in range(500, 570):
-        x = 200 - int((y - 500) * 0.3)
+        x = 200 - int((y - 500) * 0.6)
         binary[y, x : x + 160] = 255
     words = [
         _word("recta", 100, 295, 180, 335),

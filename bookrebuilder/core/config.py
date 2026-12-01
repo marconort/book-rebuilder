@@ -104,7 +104,6 @@ class JobConfig:
     keep_dubious_figures: bool | None = None
     out_min_token_ratio: float = 0.80
     out_max_styled_words: int = 20
-    out_max_styled_ratio: float = 0.15
     workers: int = 0
     preview: bool = False
     preview_pages: int = 5
