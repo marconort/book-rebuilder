@@ -1,0 +1,20 @@
+Informe de reconstrucción
+  Origen:            /home/marcos/Descargas/provisional/book-rebuilder/vidal-extracto.pdf (0.43 MB)
+  Salida:            /home/marcos/Descargas/provisional/book-rebuilder/vidal-prueba.pdf (0.87 MB)
+  Reducción:         -102.0 %
+  Páginas totales:   4
+    reconstruidas:   4
+    copiadas:        0
+    imagen (fallback): 0
+    en blanco:       0
+    fallidas:        0 
+  Palabras OCR:      1569 (confianza media 100.0)
+  Ilustraciones:     1
+  Páginas a revisar: [3]
+  Tiempo:            9.5 s
+
+Notas por página:
+  p1 [rebuilt]: capa OCR existente reutilizada (pdf-layer): reconstruida como texto vectorial sin re-OCR
+  p2 [rebuilt]: capa OCR existente reutilizada (pdf-layer): reconstruida como texto vectorial sin re-OCR
+  p3 [rebuilt]: REVISAR: similitud de tokens vs OCR 3% < 80%; la página se reconstruye como texto y se marca para revisión | capa OCR existente reutilizada (pdf-layer): reconstruida como texto vectorial sin re-OCR
+  p4 [rebuilt]: capa OCR existente reutilizada (pdf-layer): reconstruida como texto vectorial sin re-OCR
