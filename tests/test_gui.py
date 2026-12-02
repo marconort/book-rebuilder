@@ -92,3 +92,15 @@ def test_cancel_from_gui(qapp, tmp_path, scanned_pdf):
     assert not out.exists()
     assert "Cancelado" in win.progress_msg.text()
     win.close()
+
+
+def test_drop_anywhere_not_swallowed_by_children(qapp):
+    """El drag&drop de un PDF debe funcionar en toda la ventana, no solo en el
+    campo de entrada: los hijos (vistas, tabla, informe) no se tragan los drops."""
+    win = MainWindow()
+    for w in (win.input_edit, win.output_edit, win.report_text, win.page_table):
+        assert not w.acceptDrops()
+    assert not win.compare.left.acceptDrops()
+    assert not win.compare.right.acceptDrops()
+    assert win.acceptDrops()
+    win.close()

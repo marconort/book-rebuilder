@@ -174,6 +174,8 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self.compare, "Comparación original | reconstruido")
         self.tabs.addTab(report_tab, "Informe")
+        for w in (self.input_edit, self.output_edit, self.report_text, self.page_table):
+            w.setAcceptDrops(False)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(scroll)

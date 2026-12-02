@@ -49,6 +49,7 @@ class PageView(QGraphicsView):
     def __init__(self, placeholder: str):
         super().__init__()
         self.setScene(QGraphicsScene(self))
+        self.setAcceptDrops(False)
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setBackgroundBrush(Qt.GlobalColor.darkGray)
