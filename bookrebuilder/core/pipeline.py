@@ -1,0 +1,641 @@
+"""Pipeline del motor — compartido por CLI y GUI.
+
+Orquesta por página: análisis -> imagen -> limpieza -> OCR (en paralelo con
+prefetch) -> layout -> figuras -> evaluación de calidad -> reconstrucción o
+conservación como imagen -> escritura del PDF de salida. El archivo original
+nunca se modifica: la salida se escribe en un temporal y se mueve al destino.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pymupdf
+
+from .config import JobConfig
+from .docmodel import build_document_model
+from .figures import detect_figures
+from .fontmatch import FontSelector, WordSample, estimate_size_px, ink_metrics_for, samples_from_lines
+from .headers import MAX_SAMPLES, MIN_SAMPLES, apply_header_model
+from .image_clean import clean_image
+from .layout import _PAGE_NUMBER_RE, _bbox_of, _estimate_baseline, build_layout, group_lines, is_suspicious_word
+from .model import Block, FigureRegion, Line, OcrPage, PageLayout, PageResult, RawWord, Report
+from .ocr import get_engine
+from .pdf_analyzer import analyze_document, layer_quality, ocr_from_pdf_layer
+from .quality import evaluate_page, is_full_art_page
+from .rebuild import FontCache, _in_fallback, insert_art_image, insert_fallback_image, new_output_page, rebuild_page
+from .renderer import PageImage, render_page
+
+
+def _progress(progress_cb, phase: str, current: int, total: int, message: str) -> None:
+    if progress_cb is not None:
+        progress_cb(phase, current, total, message)
+
+
+def _mean_conf(words) -> float:
+    return sum(w.conf for w in words) / len(words) if words else 0.0
+
+
+_LAYER_MIN_WORDS_AUTO = 30
+
+
+def _layer_ocr_for(src, index: int, info, work: PageImage, cfg: JobConfig):
+    """OcrPage de la capa OCR invisible existente (p. ej. ocrmypdf) si conviene
+    reutilizarla según ``cfg.reuse_ocr_layer``: 'always' reutiliza cualquier capa
+    con >= 10 palabras; 'auto' solo si tiene >= 30 palabras (una capa densa y
+    fiable); 'never' no reutiliza. Así no se re-OCRea una imagen que ya trae un
+    buen OCR con coordenadas (p. ej. 'Mandela' no pasa a 'Mandcla')."""
+    if cfg.reuse_ocr_layer == "never" or not info.has_ocr_layer:
+        return None
+    layer = ocr_from_pdf_layer(src[index], work)
+    if layer is None:
+        return None
+    min_words = 10 if cfg.reuse_ocr_layer == "always" else _LAYER_MIN_WORDS_AUTO
+    if len(layer.words) < min_words:
+        return None
+    if layer_quality(layer.words) < cfg.ocr_layer_min_quality:
+        return None  # capa deficiente: se re-OCRea la imagen con el motor elegido
+    return layer
+
+
+def _resolve_ocr(source, src, index: int, info, work: PageImage, cfg: JobConfig) -> OcrPage:
+    """Resuelve el OcrPage de una página: si ``source`` ya es un OcrPage (capa
+    reutilizada, ya calculado en submit) se usa tal cual; si es un future, se
+    comprueba antes si conviene la capa existente y, si no, se espera el OCR."""
+    if isinstance(source, OcrPage):
+        return source
+    layer = _layer_ocr_for(src, index, info, work, cfg)
+    if layer is not None:
+        return layer
+    return source.result()
+
+
+def _refine_region(engine, gray: np.ndarray, bbox, language: str, scale: int, psm: int, min_conf: float):
+    """Re-OCR de un recorte (bbox en píxeles de ``gray``) reescalado ``scale``x.
+
+    Devuelve la lista de palabras con coordenadas trasladadas al marco de
+    ``gray``, o None si el motor no produjo nada.
+    """
+    x0, y0, x1, y1 = (int(v) for v in bbox)
+    pad = 4
+    x0, y0 = max(0, x0 - pad), max(0, y0 - pad)
+    x1, y1 = min(gray.shape[1], x1 + pad), min(gray.shape[0], y1 + pad)
+    crop = gray[y0:y1, x0:x1]
+    if crop.size == 0:
+        return None
+    big = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    try:
+        res = engine.run(big, language, psm=psm)
+    except Exception:
+        return None
+    words = [
+        RawWord(
+            text=w.text,
+            x0=x0 + int(round(w.x0 / scale)),
+            y0=y0 + int(round(w.y0 / scale)),
+            x1=x0 + int(round(w.x1 / scale)),
+            y1=y0 + int(round(w.y1 / scale)),
+            conf=w.conf,
+            low_conf=w.conf < min_conf,
+        )
+        for w in res.words
+        if w.text.strip()
+    ]
+    return words or None
+
+
+def _refine_line(engine, gray, line: Line, language: str, min_conf: float):
+    """Re-OCR de una línea completa a 3x (psm 7) y re-OCRa las palabras con glifos
+    sospechosos. Devuelve (ok, fallback) donde fallback indica que la región debe
+    conservarse como imagen."""
+    old_text = line.text
+    new_words = _refine_region(engine, gray, line.bbox, language, scale=3, psm=7, min_conf=min_conf)
+    if new_words and _mean_conf(new_words) > _mean_conf(line.words) and _mean_conf(new_words) >= min_conf:
+        line.words = new_words
+        line.bbox = _bbox_of(new_words)
+        line.baseline_px = _estimate_baseline(new_words, line.bbox)
+        line.needs_refine = False
+    for w in line.words:
+        if is_suspicious_word(w.text) and not w.low_conf:
+            fixed = _refine_region(engine, gray, (w.x0, w.y0, w.x1, w.y1), language, scale=4, psm=8, min_conf=min_conf)
+            if fixed and len(fixed) == 1 and fixed[0].conf > w.conf and not is_suspicious_word(fixed[0].text):
+                w.text, w.conf = fixed[0].text, fixed[0].conf
+    if line.needs_refine and line.kind in ("header", "footer", "page_number", "footnote"):
+        low_ratio = sum(1 for w in line.words if w.low_conf) / max(1, len(line.words))
+        if low_ratio > 0.3:
+            return False, True
+        if line.kind == "page_number" and not _PAGE_NUMBER_RE.match(line.text.strip()):
+            return False, True
+        if (
+            line.kind in ("header", "footer")
+            and any(ch.isdigit() for ch in old_text)
+            and not any(ch.isdigit() for ch in line.text)
+        ):
+            return False, True
+        if _mean_conf([w for w in line.words if not w.low_conf]) < min_conf:
+            return False, True
+    return not line.needs_refine, False
+
+
+def _prepare_page(src, index: int, cfg: JobConfig):
+    """Renderiza y limpia una página a resolución nativa y prepara la imagen de OCR
+    reescalada a ``cfg.ocr_dpi``. Devuelve (work, binary_native, scale, gray_ocr)."""
+    img = render_page(src, index, dpi=cfg.dpi)
+    cleaned = clean_image(img.img)
+    scale = max(1.0, cfg.ocr_dpi / img.dpi) if img.dpi > 0 else 1.0
+    if scale > 1.0:
+        h, w = cleaned.gray.shape
+        size = (int(w * scale), int(h * scale))
+        gray_ocr = cv2.resize(cleaned.gray, size, interpolation=cv2.INTER_CUBIC)
+        color_ocr = cv2.resize(cleaned.color, size, interpolation=cv2.INTER_CUBIC)
+    else:
+        gray_ocr = cleaned.gray
+        color_ocr = cleaned.color
+    work = PageImage(
+        img=color_ocr,
+        sx=img.sx / scale,
+        sy=img.sy / scale,
+        ox=img.ox,
+        oy=img.oy,
+        dpi=img.dpi * scale,
+        source=f"{img.source}+ocr{int(img.dpi * scale)}",
+        raw_bytes=img.raw_bytes,
+    )
+    work.pack()
+    return work, cleaned.binary, scale, gray_ocr
+
+
+class FontSamples:
+    """Palabras medibles de la pre-pasada para elegir fuente y tamaño (fontmatch)."""
+
+    def __init__(self) -> None:
+        self.body: list[WordSample] = []
+        self.titles: list[WordSample] = []
+        self.texts: list[str] = []
+        self.per_page: list[tuple[list[WordSample], float]] = []
+
+
+def _sample_document_model(pool, src, infos, selected, cfg: JobConfig, engine, pending: dict):
+    """Pre-pasada (Tarea 5): OCR completo de hasta MAX_SAMPLES páginas elegidas
+    uniformemente —cuyos resultados quedan cacheados en ``pending`` para el bucle
+    principal, sin re-OCR— y construcción del modelo del documento: plantillas de
+    cabecera por paridad + folios, tamaño de cuerpo GLOBAL y caja de texto común.
+    Devuelve (modelo o None si hay menos de MIN_SAMPLES páginas, FontSamples):
+    las palabras medibles se recogen aunque haya pocas páginas (la elección de
+    fuente se hace ANTES de reconstruir la primera página, para que todo el libro
+    use la misma familia). Las capas OCR reutilizadas (pdf-layer) no tienen cajas
+    de tinta y no aportan palabras."""
+    font_samples = FontSamples()
+    candidates = [
+        p - 1
+        for p in sorted(selected)
+        if 1 <= p <= len(infos) and not infos[p - 1].has_digital_text and not infos[p - 1].is_blank
+    ]
+    if not candidates:
+        return None, font_samples
+    if len(candidates) > MAX_SAMPLES:
+        step = len(candidates) / MAX_SAMPLES
+        sample = sorted({candidates[int(k * step)] for k in range(MAX_SAMPLES)})
+    else:
+        sample = candidates
+    for i in sample:
+        if i not in pending:
+            work, binary_native, scale, gray_ocr = _prepare_page(src, i, cfg)
+            layer = _layer_ocr_for(src, i, infos[i], work, cfg)
+            source = layer if layer is not None else pool.submit(engine.run, gray_ocr, cfg.language)
+            pending[i] = (infos[i], work, binary_native, scale, source)
+    samples: list[dict] = []
+    for i in sample:
+        try:
+            _, work, binary_native, scale, source = pending[i]
+            ocr = _resolve_ocr(source, src, i, infos[i], work, cfg)
+        except Exception:
+            continue
+        if scale > 1.0:
+            binary_ocr = cv2.resize(binary_native, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
+        else:
+            binary_ocr = binary_native
+        layout = build_layout(
+            ocr, binary_ocr, min_conf=cfg.min_word_conf, native_binary=binary_native, native_scale=scale
+        )
+        if ocr.engine != "pdf-layer":
+            all_lines = [ln for b in layout.blocks for ln in b.lines]
+            body_words = samples_from_lines(all_lines, kinds=("body",))
+            font_samples.body.extend(body_words)
+            font_samples.titles.extend(samples_from_lines(all_lines, kinds=("title",)))
+            font_samples.texts.extend(ln.text for ln in all_lines)
+            font_samples.per_page.append((body_words, work.sy))
+        header_text = ""
+        for b in layout.blocks:
+            for ln in b.lines:
+                if ln.kind in ("header", "page_number"):
+                    header_text = ln.text
+                    break
+            if header_text:
+                break
+        body_lines = [ln for b in layout.blocks for ln in b.lines if ln.kind in ("body", "title")]
+        box = None
+        if body_lines and layout.img_w > 0 and layout.img_h > 0:
+            box = (
+                min(ln.bbox[0] for ln in body_lines) / layout.img_w,
+                min(ln.bbox[1] for ln in body_lines) / layout.img_h,
+                max(ln.bbox[2] for ln in body_lines) / layout.img_w,
+                max(ln.bbox[3] for ln in body_lines) / layout.img_h,
+            )
+        samples.append({"index": i, "header_text": header_text, "body_font_px": layout.body_font_px, "box": box})
+    if len(samples) < MIN_SAMPLES:
+        return None, font_samples
+    return build_document_model(samples), font_samples
+
+
+def _document_body_size_pt(selector: FontSelector, font_samples: FontSamples) -> float | None:
+    """Tamaño de cuerpo del documento (pt) con la fuente elegida: mediana de las
+    estimaciones por página de la muestra."""
+    metrics = ink_metrics_for(selector.current)
+    sizes = []
+    for words, sy in font_samples.per_page:
+        px = estimate_size_px(metrics, words)
+        if px:
+            sizes.append(px * sy)
+    return float(np.median(sizes)) if sizes else None
+
+
+_PAGE_SIZE_TOLERANCE = 0.03
+
+
+def _page_body_size_pt(metrics, words: list[WordSample], sy: float, doc_size_pt: float | None) -> float | None:
+    """Tamaño de cuerpo de UNA página: si su propia medida está a ±3 % del tamaño
+    del documento se usa el del documento (un único tamaño en todo el libro, sin
+    ruido de página a página); si difiere más, la página es distinta (otra
+    escala de escaneo, preliminares) y se usa su medida; sin palabras medibles,
+    el del documento (o None: se queda el heurístico)."""
+    px = estimate_size_px(metrics, words)
+    if px is None:
+        return doc_size_pt
+    page_pt = px * sy
+    if doc_size_pt and abs(page_pt / doc_size_pt - 1.0) <= _PAGE_SIZE_TOLERANCE:
+        return doc_size_pt
+    return page_pt
+
+
+def _refine_footnote_region(engine, gray, layout: PageLayout, language: str, min_conf: float):
+    """Paso 5 (D5/D7): re-OCR de la REGIÓN de nota al pie completa (recorte
+    reescalado 3x, psm 6) y sustitución de sus líneas, ordenadas por y dentro de
+    la región. Devuelve el bbox de la región para conservarla como imagen si la
+    nota falla (confianza baja antes y después); None si queda bien."""
+    fn_lines = [ln for b in layout.blocks for ln in b.lines if ln.kind == "footnote"]
+    if not fn_lines:
+        return None
+    bbox = (
+        min(ln.bbox[0] for ln in fn_lines),
+        min(ln.bbox[1] for ln in fn_lines),
+        max(ln.bbox[2] for ln in fn_lines),
+        max(ln.bbox[3] for ln in fn_lines),
+    )
+    old_words = [w for ln in fn_lines for w in ln.words]
+    old_mean = _mean_conf(old_words)
+    new_words = _refine_region(engine, gray, bbox, language, scale=3, psm=6, min_conf=min_conf)
+    if new_words:
+        new_mean = _mean_conf(new_words)
+        if new_mean > old_mean or len(new_words) > len(old_words):
+            new_lines = group_lines(new_words)
+            for ln in new_lines:
+                ln.kind = "footnote"
+                ln.needs_refine = False
+            new_lines.sort(key=lambda ln: ln.bbox[1])
+            target = next((b for b in layout.blocks if any(ln.kind == "footnote" for ln in b.lines)), None)
+            if target is None:
+                target = Block(lines=[], bbox=bbox)
+                layout.blocks.append(target)
+            target.lines = new_lines
+            target.bbox = (
+                min(ln.bbox[0] for ln in new_lines),
+                min(ln.bbox[1] for ln in new_lines),
+                max(ln.bbox[2] for ln in new_lines),
+                max(ln.bbox[3] for ln in new_lines),
+            )
+            return bbox if new_mean < min_conf else None
+    return bbox if old_mean < min_conf else None
+
+
+def _fallback_covers_page(layout: PageLayout, fallback_regions: list) -> bool:
+    """True si las regiones fallback cubren > 90 % de las líneas de texto: la
+    página quedaría casi vacía de texto vectorial, así que es mejor conservarla
+    como imagen completa."""
+    total = sum(len(b.lines) for b in layout.blocks)
+    if total == 0:
+        return False
+    n_fb = sum(1 for b in layout.blocks for ln in b.lines if _in_fallback(ln, fallback_regions))
+    return n_fb / total > 0.9
+
+
+class JobCancelled(Exception):
+    """El trabajo se canceló a petición del usuario (GUI); no se escribe salida."""
+
+
+def _check_cancel(cancel_event, pool: ThreadPoolExecutor | None = None) -> None:
+    """Lanza JobCancelled si se pidió cancelar; descarta antes los OCR en cola."""
+    if cancel_event is not None and cancel_event.is_set():
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+        raise JobCancelled("trabajo cancelado por el usuario")
+
+
+def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
+    """Ejecuta un trabajo de reconstrucción completo y devuelve el informe.
+
+    ``progress_cb(fase, actual, total, mensaje)`` informa del avance;
+    ``cancel_event`` (``threading.Event``) permite cancelar entre páginas: se
+    lanza ``JobCancelled`` y el destino no se toca (la salida solo se escribe al
+    final, en un temporal que se mueve atómicamente)."""
+    t0 = time.monotonic()
+    cfg = cfg.resolved()
+    src_path = Path(cfg.input_path).resolve()
+    dst_path = Path(cfg.output_path).resolve()
+    if not src_path.is_file():
+        raise FileNotFoundError(f"No existe el archivo de entrada: {src_path}")
+    if src_path == dst_path:
+        raise ValueError("La salida debe ser distinta de la entrada (el original nunca se modifica)")
+    if dst_path.exists() and not cfg.overwrite:
+        raise FileExistsError(f"Ya existe {dst_path} (usa --overwrite para reemplazarla)")
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+
+    src = pymupdf.open(src_path)
+    out = pymupdf.open()
+    prev_mupdf_errors = pymupdf.TOOLS.mupdf_display_errors()
+    pymupdf.TOOLS.mupdf_display_errors(False)
+    try:
+        out.set_metadata({k: v for k, v in (src.metadata or {}).items() if v})
+        infos = analyze_document(src)
+        total = src.page_count
+        selected = cfg.pages if cfg.pages is not None else set(range(1, total + 1))
+        selected = {p for p in selected if 1 <= p <= total}
+
+        engine = get_engine(cfg.engine)
+        selector = FontSelector(
+            fixed_family=cfg.font,
+            fixed_headings=cfg.font_headings,
+            mode=cfg.font_auto,
+            extra_candidates=tuple(cfg.font_candidates),
+            extra_dirs=tuple(cfg.extra_font_dirs),
+        )
+
+        results: list[PageResult] = []
+        workers = max(1, cfg.workers)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            pending: dict[int, tuple] = {}
+            _check_cancel(cancel_event)
+            _progress(progress_cb, "muestreo", 0, total, "Modelo del documento y elección de fuente")
+            doc_model, font_samples = _sample_document_model(pool, src, infos, selected, cfg, engine, pending)
+            header_model = doc_model.header if doc_model is not None else None
+            _check_cancel(cancel_event, pool)
+            selector.choose_document(font_samples.body, font_samples.titles, font_samples.texts)
+            doc_size_pt = _document_body_size_pt(selector, font_samples)
+            if doc_size_pt:
+                selector.notes.append(f"tamaño de cuerpo medido por métrica: {doc_size_pt:.2f} pt")
+            cache = FontCache(selector.current, selector.headings)
+
+            def submit(index: int) -> None:
+                """Renderiza y limpia a resolución nativa (barato) y lanza el OCR
+                en paralelo sobre la imagen reescalada a ``cfg.ocr_dpi``. Si la
+                página ya tiene capa OCR invisible reutilizable, no se lanza OCR."""
+                work, binary_native, scale, gray_ocr = _prepare_page(src, index, cfg)
+                layer = _layer_ocr_for(src, index, infos[index], work, cfg)
+                source = layer if layer is not None else pool.submit(engine.run, gray_ocr, cfg.language)
+                pending[index] = (infos[index], work, binary_native, scale, source)
+
+            for index in range(total):
+                _check_cancel(cancel_event, pool)
+                page_no = index + 1
+                info = infos[index]
+                _progress(progress_cb, "análisis", index, total, f"Página {page_no}/{total}")
+                if page_no not in selected:
+                    out.insert_pdf(src, from_page=index, to_page=index)
+                    results.append(PageResult(index=index, action="copied_range", notes=["fuera del rango --pages"]))
+                    continue
+                if info.has_digital_text:
+                    out.insert_pdf(src, from_page=index, to_page=index)
+                    results.append(PageResult(index=index, action="copied_text", notes=["ya tenía texto digital"]))
+                    continue
+                if info.is_blank:
+                    new_output_page(out, src[index])
+                    results.append(PageResult(index=index, action="blank"))
+                    continue
+
+                if index not in pending:
+                    submit(index)
+                for ahead in range(1, workers + 1):
+                    j = index + ahead
+                    if (
+                        j < total
+                        and j not in pending
+                        and (j + 1) in selected
+                        and not infos[j].has_digital_text
+                        and not infos[j].is_blank
+                    ):
+                        submit(j)
+
+                _progress(progress_cb, "ocr", page_no, total, f"OCR página {page_no}/{total}")
+                w_info, img, binary_native, scale, source = pending.pop(index)
+                try:
+                    ocr = _resolve_ocr(source, src, index, w_info, img, cfg)
+                except Exception as exc:
+                    new_output_page(out, src[index])
+                    insert_fallback_image(out[-1], img, cfg.image_quality)
+                    results.append(
+                        PageResult(index=index, action="image_fallback", notes=[f"REVISAR: error de OCR: {exc}"])
+                    )
+                    continue
+
+                if scale > 1.0:
+                    binary_ocr = cv2.resize(binary_native, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
+                else:
+                    binary_ocr = binary_native
+                layout = build_layout(
+                    ocr,
+                    binary_ocr,
+                    min_conf=cfg.min_word_conf,
+                    native_binary=binary_native,
+                    native_scale=scale,
+                    model=doc_model,
+                )
+                fallback_regions: list = []
+                footnote_dubious = any(
+                    ln.kind == "footnote" and (ln.needs_refine or any(w.low_conf for w in ln.words))
+                    for b in layout.blocks
+                    for ln in b.lines
+                )
+                if any(ln.needs_refine for b in layout.blocks for ln in b.lines) or footnote_dubious:
+                    gray_ocr = cv2.cvtColor(img.color(), cv2.COLOR_BGR2GRAY)
+                    for block in layout.blocks:
+                        for line in block.lines:
+                            if line.kind in ("rule", "footnote") or not line.needs_refine:
+                                continue
+                            ok, fb = _refine_line(engine, gray_ocr, line, cfg.language, cfg.min_word_conf)
+                            if fb or (
+                                not ok and _mean_conf([w for w in line.words if not w.low_conf]) < cfg.min_word_conf
+                            ):
+                                fallback_regions.append(line.bbox)
+                    if footnote_dubious:
+                        fb_region = _refine_footnote_region(engine, gray_ocr, layout, cfg.language, cfg.min_word_conf)
+                        if fb_region is not None and fb_region not in fallback_regions:
+                            fallback_regions.append(fb_region)
+                # siempre se ejecuta: con modelo valida/corrige por plantilla;
+                # sin modelo (pocas páginas) al menos limpia la basura del OCR
+                header_notes: list[str] = apply_header_model(layout, index, header_model, fallback_regions)
+                if cfg.keep_figures:
+                    if scale > 1.0:
+                        ocr_native = OcrPage(
+                            words=[
+                                RawWord(
+                                    text=w.text,
+                                    x0=int(w.x0 / scale),
+                                    y0=int(w.y0 / scale),
+                                    x1=int(w.x1 / scale),
+                                    y1=int(w.y1 / scale),
+                                    conf=w.conf,
+                                    block_hint=w.block_hint,
+                                    line_hint=w.line_hint,
+                                )
+                                for w in ocr.words
+                            ],
+                            img_w=binary_native.shape[1],
+                            img_h=binary_native.shape[0],
+                            engine=ocr.engine,
+                        )
+                    else:
+                        ocr_native = ocr
+                    figs_native = detect_figures(
+                        binary_native,
+                        ocr_native,
+                        min_area_frac=cfg.figure_min_area_frac,
+                        keep_dubious=cfg.keep_dubious_figures,
+                    )
+                    figures = [
+                        FigureRegion(
+                            bbox=(f.bbox[0] * scale, f.bbox[1] * scale, f.bbox[2] * scale, f.bbox[3] * scale),
+                            kind=f.kind,
+                            dubious=f.dubious,
+                        )
+                        for f in figs_native
+                    ]
+                else:
+                    figures = []
+                action, notes = evaluate_page(ocr, w_info, cfg, layout)
+                if action == "text" and fallback_regions and _fallback_covers_page(layout, fallback_regions):
+                    action = "image_fallback"
+                    notes = notes + [
+                        "REVISAR: >90 % de las líneas cayó en fallback de región; página conservada como imagen completa"
+                    ]
+
+                _progress(progress_cb, "reconstrucción", page_no, total, f"Reconstruyendo página {page_no}/{total}")
+                if action == "text":
+                    body_size_pt = None
+                    font_note = None
+                    doc_fontset = cache.fontset
+                    if ocr.engine != "pdf-layer":
+                        page_lines = [ln for b in layout.blocks for ln in b.lines]
+                        page_words = samples_from_lines(page_lines, kinds=("body",))
+                        page_fontset, font_note = selector.page_fontset(page_words, [ln.text for ln in page_lines])
+                        cache.fontset = page_fontset
+                        page_doc_size = doc_size_pt if page_fontset is doc_fontset else None
+                        body_size_pt = _page_body_size_pt(
+                            ink_metrics_for(page_fontset), page_words, img.sy, page_doc_size
+                        )
+                    try:
+                        res = rebuild_page(
+                            out,
+                            src[index],
+                            img,
+                            layout,
+                            figures,
+                            cache,
+                            cfg,
+                            ocr,
+                            fallback_regions=fallback_regions,
+                            body_size_pt=body_size_pt,
+                        )
+                    finally:
+                        cache.fontset = doc_fontset
+                    if font_note:
+                        res.notes.append(font_note)
+                    res.notes.extend(notes)
+                    res.notes.extend(header_notes)
+                    if fallback_regions:
+                        res.notes.append(
+                            f"{len(fallback_regions)} región(es) conservada(s) como imagen por baja confianza o cabecera dudosa"
+                        )
+                else:
+                    page = new_output_page(out, src[index])
+                    if is_full_art_page(w_info, ocr):
+                        insert_art_image(page, img, cfg.image_quality)
+                    else:
+                        insert_fallback_image(page, img, cfg.image_quality)
+                    res = PageResult(
+                        index=index,
+                        action="image_fallback",
+                        words=len(ocr.words),
+                        mean_conf=ocr.mean_conf,
+                        notes=notes + header_notes,
+                    )
+                if w_info.has_ocr_layer:
+                    if ocr.engine == "pdf-layer":
+                        res.notes.append(
+                            "capa OCR existente reutilizada (pdf-layer): reconstruida como texto vectorial sin re-OCR"
+                        )
+                    else:
+                        res.notes.append(
+                            "tenía capa OCR invisible (p. ej. ocrmypdf) pero se re-OCRó la imagen: reconstruida como texto vectorial"
+                        )
+                results.append(res)
+
+        _check_cancel(cancel_event)
+        _progress(progress_cb, "guardado", total, total, "Guardando PDF de salida")
+        try:
+            out.subset_fonts()
+        except Exception as exc:
+            selector.notes.append(f"no se pudo subsetear las fuentes ({type(exc).__name__}); embebidas completas")
+        fd, tmp_name = tempfile.mkstemp(prefix="bookrebuilder_", suffix=".pdf", dir=str(dst_path.parent))
+        os.close(fd)
+        try:
+            out.save(tmp_name, garbage=4, deflate=True)
+            os.replace(tmp_name, dst_path)
+        except Exception:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            raise
+    finally:
+        pymupdf.TOOLS.mupdf_display_errors(prev_mupdf_errors)
+        out.close()
+        src.close()
+
+    report = Report(src=src_path, dst=dst_path, pages_total=total)
+    report.src_bytes = src_path.stat().st_size
+    report.dst_bytes = dst_path.stat().st_size
+    report.duration_s = time.monotonic() - t0
+    report.page_results = results
+    report.font_notes = list(selector.notes)
+    confs = [r.mean_conf for r in results if r.words > 0]
+    for r in results:
+        if r.action == "rebuilt":
+            report.pages_rebuilt += 1
+        elif r.action == "image_fallback":
+            report.pages_image_fallback += 1
+        elif r.action == "blank":
+            report.pages_blank += 1
+        else:
+            report.pages_copied += 1
+        report.words_total += r.words
+        report.figures_kept += r.figures
+        if r.needs_review:
+            report.review_pages.append(r.index + 1)
+    if confs:
+        report.mean_conf = sum(confs) / len(confs)
+    return report
