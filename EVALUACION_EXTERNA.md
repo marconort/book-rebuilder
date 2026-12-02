@@ -207,6 +207,34 @@ El plan de acción propuesto (fixture primero, densidad de tinta en `detect_rule
 
 ---
 
+## 10. Nuevas clases de defecto detectadas al ampliar el corpus (D14 y D15)
+
+Las evaluaciones 1-13 cubrían solo páginas de texto corrido. Al probar páginas de índice y portada aparecen dos clases nuevas, registradas con la misma disciplina (causa → fix → criterio de aceptación).
+
+### D14 — Entradas de índice con puntos de guía (dot leaders)
+
+**Síntoma medido** (captura del usuario sobre un índice reconstruido): los puntos de guía `..............................` se convierten en basura textual (`o o 0`, `OLIEDEMCS eco roomornrsrmoergrrma a A`) impresa como texto vectorial, y el número de página pierde su anclaje. Ejemplo real: `5. «Ninguna relación»: cómo una ideología fue absuelta de sus crímenes ................ 159` → `5. «Ninguna relación»: ... OLIEDEMCS eco roomornrsrmoergrrma a A eng 199`.
+
+**Causa:** Tesseract (el de la capa ocrmypdf o el propio) no lee corridas de puntos como texto: devuelve letras ruido; con el motor `pdf-layer` esa basura llega al PDF final con confianza 100 y ninguna puerta la caza. No existe detector de "línea de índice".
+
+**Fix:** (1) detector de entrada de índice en `layout.py`: línea `título + corrida de tokens de tinta ínfima (puntos) + número`, reconociendo la corrida aunque el OCR la lea como letras (bbox bajo, glifos redondos, densidad de tinta ínfima entre título y número); (2) render conservador de la guía: puntos reales `'.'` espaciados regularmente hasta la x del número (buscable y fiel), nunca la basura; alternativa: recorte como imagen; (3) número anclado a su x original; (4) puerta de calidad: entrada que "parece" índice sin corrida limpia → REVISAR/imagen; (5) fixture sintético de índice (entradas, títulos largos con sangrado francés) y métrica en `verificar_salida.py`: cero tokens basura en guías.
+
+**Criterio de aceptación:** una entrada de índice se extrae como `título . . . N` con el número en su x original y cero tokens basura.
+
+### D15 — Portadas y páginas plenas de arte se "reconstruyen" destruyéndolas
+
+**Síntoma medido** (ejecución del pipeline sobre `klein-con_portada.pdf`, escaneo a 86 dpi, 8 págs): la portada (p1, 34,8 % de tinta, arte a toda página) se marca `rebuilt` con solo 10 palabras y **todo el arte, color y maquetación de la portada se pierden**: salida p1 = texto suelto sobre blanco, con palabras además rotas (`LA DOCTRINA DEL CK`, `ELAUGE DEL`). Peso global −97,9 % (5,01 MB → 106 KB) a costa de destruir la página. El resto del libro (p2-p8) sí se beneficia.
+
+**Causa:** no existe clase de página "portada/plenamente ilustrada": el OCR encuentra texto sobre el arte (con confianzas decentes) y la puerta de calidad solo ve palabras, no la naturaleza de la página. `image_covers_page` ya se calcula en `pdf_analyzer` pero no se usa para esto.
+
+**Fix:** (1) detector de página plena de arte: `image_covers_page` (≥90 %) + densidad de tinta alta (umbral ~15 %) + pocas palabras relativas al área + opcionalmente presencia de color (saturación); aplicar en las primeras páginas del documento y en cualquier página que lo cumpla; (2) acción: conservar como imagen (`insert_fallback_image`) con recompresión JPEG a `image_quality` y downsample al dpi objetivo — ahí va la reducción de peso que pide el caso de uso (PNG de portada de 1 MB → JPEG de decenas de KB); (3) jamás intentar texto vectorial sobre arte; nota en el informe ("portada conservada como imagen"); (4) fixture sintético de portada (imagen a página completa con texto superpuesto) y test: salida con imgs=1, 0 palabras, dimensiones 1:1, peso de la página menor que el original.
+
+**Criterio de aceptación:** la portada del fixture sale como imagen re-optimizada (dimensiones exactas, sin texto añadido) y el peso total del libro sigue bajando porque el cuerpo se reconstruye.
+
+**Nota de proceso:** ambos defectos son del mismo tipo estructural que R10/D6: heurísticas sin validación contra el original. Las puertas nuevas (línea de índice, página de arte) deben validarse contra la tinta real de la página original antes de decidir, como ya exige el criterio conservador del `AGENTS.md`.
+
+---
+
 ---
 ---
 
