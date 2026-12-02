@@ -29,8 +29,8 @@ from .layout import _PAGE_NUMBER_RE, _bbox_of, _estimate_baseline, build_layout,
 from .model import Block, FigureRegion, Line, OcrPage, PageLayout, PageResult, RawWord, Report
 from .ocr import get_engine
 from .pdf_analyzer import analyze_document, layer_quality, ocr_from_pdf_layer
-from .quality import evaluate_page
-from .rebuild import FontCache, _in_fallback, insert_fallback_image, new_output_page, rebuild_page
+from .quality import evaluate_page, is_full_art_page
+from .rebuild import FontCache, _in_fallback, insert_art_image, insert_fallback_image, new_output_page, rebuild_page
 from .renderer import PageImage, render_page
 
 
@@ -574,7 +574,10 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                         )
                 else:
                     page = new_output_page(out, src[index])
-                    insert_fallback_image(page, img, cfg.image_quality)
+                    if is_full_art_page(w_info, ocr):
+                        insert_art_image(page, img, cfg.image_quality)
+                    else:
+                        insert_fallback_image(page, img, cfg.image_quality)
                     res = PageResult(
                         index=index,
                         action="image_fallback",

@@ -84,6 +84,7 @@ def analyze_page(doc: pymupdf.Document, index: int) -> PageInfo:
     arr = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, pix.n)[:, :, :3]
     gray = arr.mean(axis=2)
     ink_fraction = float((gray < 200).mean())
+    dark_ink_fraction = float((gray < 80).mean())
     color_mode = _classify_color(pix)
     is_blank = ink_fraction < _BLANK_INK_FRACTION
 
@@ -99,6 +100,7 @@ def analyze_page(doc: pymupdf.Document, index: int) -> PageInfo:
         image_dpi=image_dpi,
         image_covers_page=image_covers,
         ink_fraction=ink_fraction,
+        dark_ink_fraction=dark_ink_fraction,
     )
 
 

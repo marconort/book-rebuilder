@@ -144,6 +144,32 @@ def repair_output_gates(layout: PageLayout, cfg: JobConfig) -> list[str]:
     return notes
 
 
+_ART_PAGE_MIN_DARK_INK = 0.15
+_ART_PAGE_MAX_WORDS = 80
+
+
+def is_full_art_page(info: PageInfo, ocr: OcrPage) -> bool:
+    """Portada o página plena de arte (D15): imagen que cubre la página con
+    TINTA OSCURA densa (arte real, no el tinte/ruido del papel) y poco texto.
+    No se reconstruye tipográficamente: el arte, el color y la maquetación
+    valen más que el texto suelto que el OCR pueda leer sobre ellos. Se
+    conserva como imagen re-optimizada.
+
+    La tinta oscura (< 80) separa con margen amplio el arte de página completa
+    (~0,27 en la portada real medida) del texto impreso (~0,03-0,05) y del
+    tinte/ruido del escaneo (~0,006), que no debe disparar el detector.
+    Limitación conocida: una portada de fondo blanco con arte color claro y
+    escaso puede quedar fuera y reconstruirse como texto (falso negativo
+    aceptable: el criterio conservador prefiere eso a tirar páginas de texto
+    a imagen).
+    """
+    if not info.image_covers_page:
+        return False
+    if info.dark_ink_fraction < _ART_PAGE_MIN_DARK_INK:
+        return False
+    return len(ocr.words) <= _ART_PAGE_MAX_WORDS
+
+
 def evaluate_page(
     ocr: OcrPage, info: PageInfo, cfg: JobConfig, layout: PageLayout | None = None
 ) -> tuple[str, list[str]]:
@@ -158,6 +184,10 @@ def evaluate_page(
     """
     if info.is_blank:
         return "blank", []
+    if is_full_art_page(info, ocr):
+        return "image_fallback", [
+            "portada o página plena de arte: conservada como imagen (sin reconstrucción tipográfica)"
+        ]
     if not ocr.words:
         return "image_fallback", ["REVISAR: la página tiene tinta pero el OCR no encontró texto"]
     mean = ocr.mean_conf

@@ -391,6 +391,33 @@ def _embed_figures(
     return kept
 
 
+_ART_IMAGE_MAX_W = 2200
+
+
+def insert_art_image(page: pymupdf.Page, img: PageImage, image_quality: int) -> None:
+    """Conserva una portada/página plena de arte como imagen re-optimizada (D15).
+
+    Recodifica la imagen nativa a JPEG con la calidad de trabajo (con downsample
+    si supera ``_ART_IMAGE_MAX_W`` de ancho) en vez de reutilizar los bytes
+    originales: la fidelidad visual se mantiene y el peso baja (p. ej. un PNG de
+    portada de 1 MB queda en decenas de KB). Si la imagen nativa no se puede
+    decodificar, recae en ``insert_fallback_image``.
+    """
+    if img.raw_bytes is not None:
+        arr = cv2.imdecode(np.frombuffer(img.raw_bytes, np.uint8), cv2.IMREAD_COLOR)
+        if arr is not None:
+            h, w = arr.shape[:2]
+            if w > _ART_IMAGE_MAX_W:
+                arr = cv2.resize(
+                    arr, (_ART_IMAGE_MAX_W, max(1, int(h * _ART_IMAGE_MAX_W / w))), interpolation=cv2.INTER_AREA
+                )
+            ok, buf = cv2.imencode(".jpg", arr, [cv2.IMWRITE_JPEG_QUALITY, int(image_quality)])
+            if ok:
+                page.insert_image(page.rect, stream=buf.tobytes())
+                return
+    insert_fallback_image(page, img, image_quality)
+
+
 def insert_fallback_image(page: pymupdf.Page, img: PageImage, image_quality: int) -> None:
     """Conserva la página completa como imagen (página problemática)."""
     if img.raw_bytes is not None:
