@@ -69,12 +69,18 @@ bookrebuilder/
     ├── figures.py    # figuras = tinta no reclamada por OCR; se descartan las de aspecto de
     │                 #   texto, sólidas (manchas) y de borde
     ├── fonts.py      # fontconfig + escaneo de dirs; cadena Noto Serif→Liberation→EB Garamond→DejaVu
+    │                 #   (fc-match exige que la familia devuelta sea la pedida: nunca sustitutas)
+    ├── fontmatch.py  # familia y tamaño por métricas de TINTA de los glifos vs cajas OCR
+    ├── progress.py   # ETA suavizada (ventana móvil) compartida por CLI y GUI
     ├── rebuild.py    # colocación geométrica línea a línea (x, baseline) con spans por estilo,
     │                 #   tamaño de cuerpo cuantizado a la mediana, filetes como vectores,
     │                 #   figuras embebidas, fallback de región/página a imagen
     ├── quality.py    # umbrales de confianza; páginas/regiones a revisar
     └── pipeline.py   # orquestación, prefetch paralelo del OCR, re-OCR de cabeceras/notas,
-                      # progreso por fase, escritura atómica en temporal, informe final
+                      # progreso por fase, cancelación, subset de fuentes, escritura atómica,
+                      # informe final (incluye tipografía elegida)
+gui/                  # PySide6 (Fase 4): main_window, settings (-> JobConfig), preview
+                      #   (comparación sincronizada), worker (run_job en QThread)
 ```
 
 Principio clave de la reconstrucción geométrica: cada línea OCR se dibuja como texto real en su
@@ -88,7 +94,7 @@ entre ellos para que el texto siga siendo buscable.
   [--font "EB Garamond"] [--mode balanced] [--quality medium] [--pages 1-50] [--ocr-dpi 300]
   [--placement line|word|block] [--preview] [--batch dir -o dir] [--config job.toml] [-j N]`.
   Barra de progreso con ETA suavizado, códigos de salida 0/1/2.
-- **GUI** (Fase 4, pendiente): PySide6, mismo `core.pipeline` con los mismos `JobConfig` y callbacks.
+- **GUI** (Fase 4, ✅ `bookrebuilder-gui`): PySide6, mismo `core.pipeline` con los mismos `JobConfig` y callbacks.
   Debe incluir: drag&drop, selección de salida, info del original, ajustes (idioma, motor, fuente,
   modo, calidad, conservación de ilustraciones, umbrales), **vista previa comparativa
   original|reconstruido con zoom y navegación**, progreso por fase con ETA, e informe final.
@@ -127,7 +133,7 @@ entre ellos para que el texto siga siendo buscable.
 
 - Python ≥ 3.11, type hints, docstrings en español, sin comentarios inline sueltos.
 - `ruff check` y `ruff format --check` limpios antes de cada commit; `pytest` en verde.
-- Trabajo por fases (1 investigación ✅, 2 prototipo CLI ✅, 3 validación ✅, 4 GUI pendiente,
+- Trabajo por fases (1 investigación ✅, 2 prototipo CLI ✅, 3 validación ✅, 4 GUI ✅ (v0.2.0),
   5 optimización en curso, 6 distribución pendiente).
 - Entrega: rama `vibe/<slug>-fe9118`, PR en borrador contra `main` (PR #1 existente); no hacer
   push a `main` ni force-push; no crear repositorios nuevos.
@@ -268,12 +274,39 @@ Implementado y verificado (32 tests en verde, `ruff` limpio):
 - `examples/benchmark.py`, `examples/make_sample_scan.py`, tests sintéticos + de regresión.
 - `AGENTS.md` (este archivo) como instrucciones del proyecto; README enlaza a él.
 
+### Sesión v0.2.0 (ver `DECISIONES.md` para el razonamiento y las medidas)
+
+- **Bug de fuentes**: `fc-match` siempre devuelve una sustituta; sin Noto Serif la cadena "elegía"
+  Inter (sans-serif) etiquetada como "Noto Serif", y el escaneo de dirs aceptaba
+  `NotoSerifCJK-Medium.ttc` por subcadena. Ahora la familia devuelta debe coincidir y el nombre de
+  archivo debe ser `<familia><estilo>`.
+- **Selección de fuente por métrica (§3)**: `core/fontmatch.py`. Métricas de tinta por glifo
+  rasterizando la fuente (PyMuPDF `glyph_bbox` devuelve la caja de la fuente entera); por palabra
+  `r = log(fs_ancho/fs_alto)`; puntuación `|mediana(r)| + 1,4826·MAD(r)`. Una familia para el
+  libro (`--font-auto document`, defecto) elegida en la pre-pasada de muestreo antes de la primera
+  página; cambio solo si mejora ≥ 15 % y ≥ 40 palabras; títulos aparte (≥ 12 palabras, mejora ≥ 20 %);
+  `page` permite cambiar en una página con ≥ 60 palabras y mejora ≥ 25 %. Candidatas: cadena +
+  serifs de libro comunes instaladas, solo TTF/OTF/TTC y con todos los glifos del texto.
+  `--font` fija la familia; si no está instalada, sustituta por métrica + nota REVISAR.
+- **Tamaño de cuerpo medido**: el estimador heurístico salía 8-21 % pequeño (el test de alineación
+  fallaba: 9,6 pt para un original de 11 pt). Ahora `size = mediana(alto_tinta_px / alto_tinta_em)`
+  con la fuente elegida, un tamaño por libro (la página usa el suyo solo si difiere > 3 %), y el
+  mismo factor corrige notas/títulos (clamp [0,75, 1,40]). Medido: ±1,2 % en 5 tipos de letra.
+- **Subset de fuentes** (§2) antes de guardar (`Document.subset_fonts()`, nativo de MuPDF).
+- **Cancelación** (`run_job(..., cancel_event)` → `JobCancelled`, sin escribir salida).
+- **GUI (Fase 4)** completa y probada offscreen (`tests/test_gui.py`).
+- CLI: `--font-auto`, `--font-candidates`, `--font-dir`; la ruta `--config` ya respeta
+  `--reuse-ocr-layer`, `--ocr-layer-min-quality` y `--preview-pages`.
+
 Pendiente (orden recomendado):
 
-1. **Fase 4 — GUI PySide6** con vista previa comparativa original|reconstruido (zoom sincronizado,
-   navegación), controles de config y progreso; mismo `core.pipeline`.
-2. **Selección automática de fuente por métrica** (sección 3): puntuar fuentes instaladas contra las
-   cajas OCR de la página y elegir la más parecida; fuentes por sección.
+1. **Negrita de líneas enteras** (títulos/cabeceras salen en redonda): la regla de doble contraste
+   compara la palabra con la mediana de SU línea (imposible si toda la línea es negrita) y el binario
+   adaptativo (bloque 31 px) vacía los trazos gruesos (un título de 22 pt en negrita mide 0,51× el
+   trazo del cuerpo). Requiere medir sobre un binario Otsu/Sauvola y validar con `verificar_salida.py`
+   sobre el extracto real (riesgo R1). Ver `DECISIONES.md` §5.
+2. Validar v0.2.0 sobre el extracto Naomi Klein (`naomi-prueba5.pdf`) con `verificar_salida.py` = 0
+   fallos y comparar tamaño de cuerpo/fuente elegidos.
 3. Diccionario (hunspell/lista propia) para palabras fusionadas y nombres propios; validación de
    cabeceras contra plantilla (título + nº de página esperado).
 4. Fase 6 — distribución: PyInstaller + AppImage con tesseract/tessdata/fuentes empaquetados; docs.

@@ -23,7 +23,9 @@ pip install .            # o: pip install .[rapidocr] para motor adicional opcio
 ```bash
 bookrebuilder libro.pdf -o libro-reconstruido.pdf
 bookrebuilder libro.pdf -o out.pdf --language spa
-bookrebuilder libro.pdf -o out.pdf --font "EB Garamond"
+bookrebuilder libro.pdf -o out.pdf --font "EB Garamond"       # fija la familia (si no está, sustituta por métrica)
+bookrebuilder libro.pdf -o out.pdf --font-auto page            # | document (defecto) | off
+bookrebuilder libro.pdf -o out.pdf --font-candidates "Sabon,Minion Pro" --font-dir ~/fuentes
 bookrebuilder libro.pdf -o out.pdf --mode conservative     # | balanced | aggressive
 bookrebuilder libro.pdf -o out.pdf --quality high          # | low | medium | lossless
 bookrebuilder libro.pdf -o out.pdf --pages 1-50
@@ -33,7 +35,27 @@ bookrebuilder carpeta/ -o salidas/ --batch                  # ejecución por lot
 bookrebuilder libro.pdf -o out.pdf --config trabajo.toml   # configuración opcional
 ```
 
-Códigos de salida: `0` correcto, `1` páginas fallidas, `2` error grave.
+Códigos de salida: `0` correcto, `1` páginas fallidas, `2` error grave (o cancelado).
+
+Junto a la salida se escribe `<salida>.informe.txt` con el informe, la
+tipografía elegida (familia, puntuación y tamaño de cuerpo medido) y las notas
+por página (`REVISAR` = revisar a mano).
+
+## Interfaz gráfica
+
+```bash
+pip install '.[gui]'          # PySide6
+bookrebuilder-gui [libro.pdf]
+```
+
+Arrastra un PDF a la ventana (o «Abrir…»). La GUI usa el mismo motor y el
+mismo `JobConfig` que la CLI e incluye: información del original, todos los
+ajustes (idioma, motor, fuentes, modo, calidad, ilustraciones, umbrales),
+**comparación original | reconstruido con zoom y desplazamiento sincronizados**
+(Ctrl+rueda, «Ajustar ancho», navegación por páginas), **«Probar página
+actual»** (reconstruye solo la página visible en un temporal), progreso por
+fase con tiempo restante, cancelación (no se escribe nada) e informe con tabla
+por página (doble clic en una fila lleva a esa página en la comparación).
 
 ## Arquitectura
 
@@ -50,19 +72,27 @@ bookrebuilder/
     ├── layout.py        # palabras -> líneas -> bloques; orden de lectura; tamaños; negrita
     ├── figures.py       # detección de ilustraciones por tinta no reclamada por el OCR
     ├── fonts.py         # fontconfig + escaneo de directorios; cadena serif por defecto
+    ├── fontmatch.py     # elección de familia y tamaño por métricas de tinta de los glifos
+    ├── progress.py      # ETA suavizada compartida CLI/GUI
     ├── rebuild.py       # colocación geométrica línea a línea + figuras + fallback
     ├── quality.py       # umbrales de confianza; páginas conservadas como imagen
-    └── pipeline.py      # orquestación, progreso, informe; nunca modifica el original
+    └── pipeline.py      # orquestación, progreso, cancelación, informe; nunca modifica el original
+gui/                     # PySide6: ventana, ajustes, comparación, hilo de trabajo
 ```
 
 ### Cómo se conserva la posición del texto
 
 Cada línea reconocida se dibuja como texto real en su posición original
-(`x` = inicio de línea, `y` = baseline estimada); el tamaño de fuente se
-corrige para que el ancho de la línea coincida con el original. Las figuras se
-re-embuten como recortes en su rectángulo original. Si la confianza OCR de una
-página es insuficiente, la página se conserva como imagen y se marca para
-revisión.
+(`x` = inicio de línea, `y` = baseline estimada). La familia tipográfica se
+elige comparando las cajas de tinta del OCR con las métricas de tinta reales de
+las fuentes serif instaladas (para la fuente correcta, el tamaño que explica la
+altura de cada palabra coincide con el que explica su anchura), y esa misma
+medida da el tamaño de cuerpo: uno solo para todo el libro, sin ruido línea a
+línea. Las líneas llenas se re-justifican palabra a palabra (con espacios
+reales: el texto sigue siendo buscable). Las fuentes se embeben como
+subconjunto. Las figuras se re-embuten como recortes en su rectángulo original.
+Si la confianza OCR de una página es insuficiente, la página se conserva como
+imagen y se marca para revisión.
 
 ## Licencias
 
@@ -75,8 +105,8 @@ independiente.
 ## Desarrollo
 
 ```bash
-pip install -e .[dev]
-pytest
+pip install -e .[dev,gui]
+QT_QPA_PLATFORM=offscreen pytest
 python examples/make_sample_scan.py ejemplo.pdf
 bookrebuilder ejemplo.pdf -o ejemplo-reconstruido.pdf --preview
 ```

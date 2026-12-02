@@ -161,6 +161,7 @@ class Report:
     src_bytes: int = 0
     dst_bytes: int = 0
     duration_s: float = 0.0
+    font_notes: list[str] = field(default_factory=list)
 
     @property
     def reduction_pct(self) -> float:
@@ -185,4 +186,15 @@ class Report:
             f"  Páginas a revisar: {self.review_pages or 'ninguna'}",
             f"  Tiempo:            {self.duration_s:.1f} s",
         ]
+        if self.font_notes:
+            lines.append("  Tipografía:")
+            lines.extend(f"    - {n}" for n in self.font_notes)
+        return "\n".join(lines)
+
+    def detail_text(self) -> str:
+        """Informe + notas por página (contenido del sidecar ``.informe.txt``)."""
+        lines = [self.to_text(), "", "Notas por página:"]
+        for r in self.page_results:
+            if r.notes:
+                lines.append(f"  p{r.index + 1} [{r.action}]: " + " | ".join(r.notes))
         return "\n".join(lines)

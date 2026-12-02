@@ -44,7 +44,7 @@ La sesión Constructor trabaja en la rama del PR #1 aplicando las auditorías. E
 - **Soporte ocrmypdf** añadido y probado (commit `7da8947` + tests e2e).
 - **Último estado (`57f8adc`)**: detector de cursiva por proyección vertical, puerta de calidad de la capa OCR existente, módulos nuevos (`core/headers.py`, `core/docmodel.py`, `core/ocr/ocrmypdf_engine.py`), `tests/verificar_salida.py` integrado como test, batería ampliada (alineación, notas al pie, headers, quality, width calibration, word placement…).
 
-**Pendiente según el expediente (orden):** validar sobre el extracto real que todo lo anterior produce `naomi-prueba5.pdf` con `verificar_salida.py` en **0 fallos**; encargar luego la **Fase 4 (GUI PySide6)** y la selección automática de fuente por métrica. Los criterios de aceptación completos de la siguiente evaluación están en la sección final de `EVALUACION_EXTERNA.md` y en el prompt de la sesión Constructor.
+**Pendiente según el expediente (orden):** validar sobre el extracto real que todo lo anterior produce `naomi-prueba5.pdf` con `verificar_salida.py` en **0 fallos**. La **Fase 4 (GUI PySide6)** y la **selección automática de fuente por métrica** quedaron implementadas en v0.2.0 (ver `DECISIONES.md` y AGENTS.md §10); la validación con el extracto real sigue pendiente porque no forma parte del repositorio. Los criterios de aceptación completos de la siguiente evaluación están en la sección final de `EVALUACION_EXTERNA.md` y en el prompt de la sesión Constructor.
 
 ## 4. Reglas operativas (vinculantes; detalle completo en `AGENTS.md`)
 

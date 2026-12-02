@@ -3,9 +3,12 @@
 Estrategia de colocación geométrica (núcleo de BookRebuilder):
 - cada línea OCR se dibuja como texto vectorial real en su posición original:
   x = borde izquierdo de la línea, y = baseline estimada;
-- el tamaño de fuente se estima de la altura de la línea y se corrige para que
-  el ancho dibujado coincida con el ancho original de la línea (clamp ±30 %);
-- con ``placement="word"`` cada palabra se coloca en su x original;
+- el tamaño del cuerpo es UNO por página: medido con las métricas de tinta de la
+  fuente elegida (``fontmatch``) o, si no hay palabras medibles, la mediana
+  heurística de la página; un único factor corrige también el resto de líneas
+  (notas, títulos) y una calibración global de ancho (clamp [0,90, 1,12]) ajusta
+  el borde derecho; solo los títulos se ajustan por anchura (clamp ±30 %);
+- las líneas llenas del cuerpo se colocan palabra a palabra re-justificadas;
 - los bloques con geometría rota se repliegan dentro de su rectángulo original
   (búsqueda binaria del mayor tamaño que cabe), nunca como texto corrido;
 - las figuras se re-embuten como recortes optimizados en su rectángulo original;
@@ -31,6 +34,8 @@ _WIDTH_FIT_LO = 0.75
 _WIDTH_FIT_HI = 1.30
 _MIN_FS = 3.0
 _MAX_FS = 200.0
+_SIZE_K_LO = 0.75
+_SIZE_K_HI = 1.40
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
@@ -130,6 +135,7 @@ def _place_line(
     placement: str,
     body_fs_pt: float = 0.0,
     justify_right_px: float = 0.0,
+    size_k: float = 1.0,
 ) -> None:
     """Dibuja una línea como texto vectorial en su posición original.
 
@@ -143,6 +149,9 @@ def _place_line(
     cualquier fuente digital y cada palabra lleva espacio final real (los
     tokens nunca se sueldan en la extracción). Si la fuente es más ancha que la
     línea original, se usa la colocación de línea completa con espacios reales.
+    ``size_k`` corrige el sesgo del tamaño heurístico (``line.font_px``) de las
+    líneas que no usan el tamaño de cuerpo (notas, títulos): es el cociente entre
+    el tamaño de cuerpo medido por métrica y el heurístico de la página.
     """
     words = line.words
     if not words or not "".join(w.text for w in words).strip():
@@ -151,11 +160,11 @@ def _place_line(
     base_pt = img.y_pt(line.baseline_px)
     if line.kind == "footnote" and body_fs_pt > 0:
         # la nota al pie usa su propio tamaño estimado (más pequeña que el cuerpo)
-        fs = _clamp(line.font_px * img.sy, 0.6 * body_fs_pt, body_fs_pt)
+        fs = _clamp(line.font_px * size_k * img.sy, 0.6 * body_fs_pt, body_fs_pt)
     elif line.kind in _BODY_KINDS and body_fs_pt > 0:
         fs = body_fs_pt
     else:
-        fs = line.font_px * img.sy
+        fs = line.font_px * size_k * img.sy
         if line.kind == "title":
             font0 = (
                 pymupdf.Font(fontfile=str(fontset.file_for()))
@@ -446,11 +455,15 @@ def rebuild_page(
     cfg: JobConfig,
     ocr: OcrPage,
     fallback_regions: list | None = None,
+    body_size_pt: float | None = None,
 ) -> PageResult:
     """Reconstruye una página: texto vectorial en posiciones originales + figuras.
 
     ``fallback_regions`` son rectángulos (px) de líneas/regiones cuyo OCR no es
-    fiable: se embeben como imagen en lugar de texto.
+    fiable: se embeben como imagen en lugar de texto. ``body_size_pt`` es el
+    tamaño de cuerpo medido por métrica de tinta con la fuente en uso
+    (``fontmatch.estimate_size_px``); si se da, sustituye al heurístico y el
+    mismo factor (clamp [0,75, 1,40]) corrige notas y títulos.
     """
     page = new_output_page(out_doc, src_page)
     fig_rects = [f.bbox for f in figures]
@@ -466,6 +479,10 @@ def rebuild_page(
         page.draw_rect(img.rect_pt(rule.bbox), color=None, fill=(0, 0, 0))
 
     body_fs_pt = layout.body_font_px * img.sy if layout.body_font_px > 0 else 0.0
+    size_k = 1.0
+    if body_size_pt and body_fs_pt > 0:
+        size_k = _clamp(body_size_pt / body_fs_pt, _SIZE_K_LO, _SIZE_K_HI)
+        body_fs_pt *= size_k
     if body_fs_pt > 0:
         body_fs_pt = _calibrate_body_width(img, layout, cache, body_fs_pt)
     # borde derecho común del cuerpo (percentil 90 de los x1 de líneas con >= 5 palabras):
@@ -489,6 +506,7 @@ def rebuild_page(
                             cfg.placement,
                             body_fs_pt=body_fs_pt,
                             justify_right_px=justify_right_px,
+                            size_k=size_k,
                         )
             n_lines += len(block.lines)
         else:
@@ -499,7 +517,14 @@ def rebuild_page(
                     pass
                 else:
                     _place_line(
-                        page, img, line, cache, cfg.placement, body_fs_pt=body_fs_pt, justify_right_px=justify_right_px
+                        page,
+                        img,
+                        line,
+                        cache,
+                        cfg.placement,
+                        body_fs_pt=body_fs_pt,
+                        justify_right_px=justify_right_px,
+                        size_k=size_k,
                     )
                 n_lines += 1
 

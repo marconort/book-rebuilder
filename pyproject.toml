@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bookrebuilder"
-version = "0.1.0"
+version = "0.2.0"
 description = "Reconstrucción digital de libros escaneados: PDF de imágenes -> PDF con texto vectorial real conservando la geometría original"
 readme = "README.md"
 license = { text = "MIT" }
@@ -36,6 +36,9 @@ dev = ["pytest>=8.0", "ruff>=0.8"]
 
 [project.scripts]
 bookrebuilder = "bookrebuilder.cli:main"
+
+[project.gui-scripts]
+bookrebuilder-gui = "bookrebuilder.gui.app:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["bookrebuilder"]

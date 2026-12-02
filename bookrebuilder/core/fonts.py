@@ -60,17 +60,75 @@ class FontSet:
 
 
 def _fc_match(family: str, style: str) -> Path | None:
+    """Archivo de ``family`` con el estilo pedido según fontconfig.
+
+    ``fc-match`` SIEMPRE devuelve alguna fuente (la sustituta más cercana): si la
+    familia no está instalada devolvería p. ej. una sans-serif cualquiera. Por eso
+    se exige que alguna de las familias declaradas por el archivo devuelto coincida
+    con la pedida; si no, se devuelve None y la cadena pasa a la siguiente familia.
+    """
     if shutil.which("fc-match") is None:
         return None
     query = f"{family}:style={style}"
     try:
-        proc = subprocess.run(["fc-match", "-f", "%{file}", query], capture_output=True, text=True, timeout=10)
-        path = Path(proc.stdout.strip())
-        if proc.returncode == 0 and path.is_file():
-            return path
+        proc = subprocess.run(
+            ["fc-match", "-f", "%{family}\n%{file}", query], capture_output=True, text=True, timeout=10
+        )
+        if proc.returncode != 0:
+            return None
+        families, _, file = proc.stdout.strip().partition("\n")
+        path = Path(file.strip())
+        if not path.is_file():
+            return None
+        if _normalize(family) not in {_normalize(f) for f in families.split(",")}:
+            return None
+        return path
     except Exception:
         return None
-    return None
+
+
+_STYLE_TOKENS = (
+    "bolditalic",
+    "boldoblique",
+    "regular",
+    "normal",
+    "roman",
+    "book",
+    "bold",
+    "italic",
+    "oblique",
+    "wdth",
+    "wght",
+    "opsz",
+    "ital",
+    "bd",
+    "bi",
+    "it",
+    "re",
+    "z",
+)
+
+
+def _stem_is_family(stem: str, target: str) -> bool:
+    """True si el nombre de archivo es ``<familia><estilo>`` y nada más.
+
+    Antes bastaba con que la familia apareciese como subcadena, y "Noto Serif"
+    aceptaba ``NotoSerifCJK-Medium.ttc`` (otra familia, otro peso) y "DejaVu Serif"
+    ``DejaVuSerifCondensed``. Ahora el resto del nombre tras la familia debe
+    componerse solo de palabras de estilo conocidas (o ejes de fuente variable).
+    """
+    norm = _normalize(stem)
+    if not norm.startswith(target):
+        return False
+    rest = norm[len(target) :]
+    while rest:
+        for tok in _STYLE_TOKENS:
+            if rest.startswith(tok):
+                rest = rest[len(tok) :]
+                break
+        else:
+            return False
+    return True
 
 
 def _scan_dirs(dirs: list[Path], family: str) -> FontSet:
@@ -82,7 +140,7 @@ def _scan_dirs(dirs: list[Path], family: str) -> FontSet:
         for f in d.rglob("*"):
             if f.suffix.lower() not in (".ttf", ".otf", ".ttc"):
                 continue
-            if target in _normalize(f.stem):
+            if _stem_is_family(f.stem, target):
                 style = _style_of(f.name)
                 if style not in found or f.stat().st_size > found[style].stat().st_size:
                     found[style] = f
@@ -141,3 +199,16 @@ _BASE14_FALLBACK = {
 def base14_name(bold: bool = False, italic: bool = False) -> str:
     """Fuente base-14 de PyMuPDF (último recurso, no embebida)."""
     return _BASE14_FALLBACK[(bold, italic)]
+
+
+def list_families() -> list[str]:
+    """Familias instaladas según fontconfig (nombre visible, ordenadas). Vacía si
+    no hay ``fc-list``; la usa la GUI para el selector de fuente."""
+    if shutil.which("fc-list") is None:
+        return []
+    try:
+        proc = subprocess.run(["fc-list", ":", "family"], capture_output=True, text=True, timeout=20)
+    except Exception:
+        return []
+    names = {line.split(",")[0].strip() for line in proc.stdout.splitlines() if line.strip()}
+    return sorted(n for n in names if n)

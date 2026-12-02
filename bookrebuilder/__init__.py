@@ -5,4 +5,4 @@ vectorial real, conservando dimensiones, número de páginas y la geometría
 original de líneas, bloques y columnas.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

@@ -38,6 +38,8 @@ QUALITY_PRESETS: dict[str, int] = {"low": 55, "medium": 80, "high": 92, "lossles
 
 DEFAULT_FONT_CHAIN = ["Noto Serif", "Liberation Serif", "EB Garamond", "DejaVu Serif"]
 
+FONT_AUTO_MODES = ("off", "document", "page")
+
 
 def parse_page_range(spec: str) -> set[int]:
     """Convierte una especificación estilo impresora ("1,3-5,10-20") en páginas 1-based."""
@@ -89,6 +91,8 @@ class JobConfig:
     engine: str = "auto"
     font: str | None = None
     font_headings: str | None = None
+    font_auto: str = "document"
+    font_candidates: tuple[str, ...] = ()
     mode: str = "balanced"
     quality: str = "medium"
     pages: set[int] | None = None
@@ -140,6 +144,10 @@ class JobConfig:
             cfg.workers = min(16, os.cpu_count() or 4)
         if cfg.ocr_dpi <= 0:
             cfg.ocr_dpi = 300
+        if cfg.font_auto not in FONT_AUTO_MODES:
+            raise ValueError(f"font_auto desconocido: {cfg.font_auto!r} (valores: {', '.join(FONT_AUTO_MODES)})")
+        if isinstance(cfg.font_candidates, str):
+            cfg.font_candidates = tuple(f.strip() for f in cfg.font_candidates.split(",") if f.strip())
         if cfg.reuse_ocr_layer not in ("auto", "always", "never"):
             raise ValueError(f"reuse_ocr_layer desconocido: {cfg.reuse_ocr_layer!r} (valores: auto, always, never)")
         return cfg
@@ -159,6 +167,8 @@ class JobConfig:
         job["input_path"] = Path(job["input_path"])
         if "output_path" in job:
             job["output_path"] = Path(job["output_path"])
+        if "font_candidates" in job and isinstance(job["font_candidates"], list):
+            job["font_candidates"] = tuple(job["font_candidates"])
         if "extra_font_dirs" in job:
             job["extra_font_dirs"] = tuple(Path(p) for p in job["extra_font_dirs"])
         return cls(**job)

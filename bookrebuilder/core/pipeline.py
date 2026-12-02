@@ -22,7 +22,7 @@ import pymupdf
 from .config import JobConfig
 from .docmodel import build_document_model
 from .figures import detect_figures
-from .fonts import resolve_font_set
+from .fontmatch import FontSelector, WordSample, estimate_size_px, ink_metrics_for, samples_from_lines
 from .headers import MAX_SAMPLES, MIN_SAMPLES, apply_header_model
 from .image_clean import clean_image
 from .layout import _PAGE_NUMBER_RE, _bbox_of, _estimate_baseline, build_layout, group_lines, is_suspicious_word
@@ -172,19 +172,34 @@ def _prepare_page(src, index: int, cfg: JobConfig):
     return work, cleaned.binary, scale, gray_ocr
 
 
+class FontSamples:
+    """Palabras medibles de la pre-pasada para elegir fuente y tamaño (fontmatch)."""
+
+    def __init__(self) -> None:
+        self.body: list[WordSample] = []
+        self.titles: list[WordSample] = []
+        self.texts: list[str] = []
+        self.per_page: list[tuple[list[WordSample], float]] = []
+
+
 def _sample_document_model(pool, src, infos, selected, cfg: JobConfig, engine, pending: dict):
     """Pre-pasada (Tarea 5): OCR completo de hasta MAX_SAMPLES páginas elegidas
     uniformemente —cuyos resultados quedan cacheados en ``pending`` para el bucle
     principal, sin re-OCR— y construcción del modelo del documento: plantillas de
     cabecera por paridad + folios, tamaño de cuerpo GLOBAL y caja de texto común.
-    None si no hay suficientes páginas para muestrear."""
+    Devuelve (modelo o None si hay menos de MIN_SAMPLES páginas, FontSamples):
+    las palabras medibles se recogen aunque haya pocas páginas (la elección de
+    fuente se hace ANTES de reconstruir la primera página, para que todo el libro
+    use la misma familia). Las capas OCR reutilizadas (pdf-layer) no tienen cajas
+    de tinta y no aportan palabras."""
+    font_samples = FontSamples()
     candidates = [
         p - 1
         for p in sorted(selected)
         if 1 <= p <= len(infos) and not infos[p - 1].has_digital_text and not infos[p - 1].is_blank
     ]
-    if len(candidates) < MIN_SAMPLES:
-        return None
+    if not candidates:
+        return None, font_samples
     if len(candidates) > MAX_SAMPLES:
         step = len(candidates) / MAX_SAMPLES
         sample = sorted({candidates[int(k * step)] for k in range(MAX_SAMPLES)})
@@ -210,6 +225,13 @@ def _sample_document_model(pool, src, infos, selected, cfg: JobConfig, engine, p
         layout = build_layout(
             ocr, binary_ocr, min_conf=cfg.min_word_conf, native_binary=binary_native, native_scale=scale
         )
+        if ocr.engine != "pdf-layer":
+            all_lines = [ln for b in layout.blocks for ln in b.lines]
+            body_words = samples_from_lines(all_lines, kinds=("body",))
+            font_samples.body.extend(body_words)
+            font_samples.titles.extend(samples_from_lines(all_lines, kinds=("title",)))
+            font_samples.texts.extend(ln.text for ln in all_lines)
+            font_samples.per_page.append((body_words, work.sy))
         header_text = ""
         for b in layout.blocks:
             for ln in b.lines:
@@ -228,7 +250,39 @@ def _sample_document_model(pool, src, infos, selected, cfg: JobConfig, engine, p
                 max(ln.bbox[3] for ln in body_lines) / layout.img_h,
             )
         samples.append({"index": i, "header_text": header_text, "body_font_px": layout.body_font_px, "box": box})
-    return build_document_model(samples)
+    if len(samples) < MIN_SAMPLES:
+        return None, font_samples
+    return build_document_model(samples), font_samples
+
+
+def _document_body_size_pt(selector: FontSelector, font_samples: FontSamples) -> float | None:
+    """Tamaño de cuerpo del documento (pt) con la fuente elegida: mediana de las
+    estimaciones por página de la muestra."""
+    metrics = ink_metrics_for(selector.current)
+    sizes = []
+    for words, sy in font_samples.per_page:
+        px = estimate_size_px(metrics, words)
+        if px:
+            sizes.append(px * sy)
+    return float(np.median(sizes)) if sizes else None
+
+
+_PAGE_SIZE_TOLERANCE = 0.03
+
+
+def _page_body_size_pt(metrics, words: list[WordSample], sy: float, doc_size_pt: float | None) -> float | None:
+    """Tamaño de cuerpo de UNA página: si su propia medida está a ±3 % del tamaño
+    del documento se usa el del documento (un único tamaño en todo el libro, sin
+    ruido de página a página); si difiere más, la página es distinta (otra
+    escala de escaneo, preliminares) y se usa su medida; sin palabras medibles,
+    el del documento (o None: se queda el heurístico)."""
+    px = estimate_size_px(metrics, words)
+    if px is None:
+        return doc_size_pt
+    page_pt = px * sy
+    if doc_size_pt and abs(page_pt / doc_size_pt - 1.0) <= _PAGE_SIZE_TOLERANCE:
+        return doc_size_pt
+    return page_pt
 
 
 def _refine_footnote_region(engine, gray, layout: PageLayout, language: str, min_conf: float):
@@ -282,8 +336,25 @@ def _fallback_covers_page(layout: PageLayout, fallback_regions: list) -> bool:
     return n_fb / total > 0.9
 
 
-def run_job(cfg: JobConfig, progress_cb=None) -> Report:
-    """Ejecuta un trabajo de reconstrucción completo y devuelve el informe."""
+class JobCancelled(Exception):
+    """El trabajo se canceló a petición del usuario (GUI); no se escribe salida."""
+
+
+def _check_cancel(cancel_event, pool: ThreadPoolExecutor | None = None) -> None:
+    """Lanza JobCancelled si se pidió cancelar; descarta antes los OCR en cola."""
+    if cancel_event is not None and cancel_event.is_set():
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+        raise JobCancelled("trabajo cancelado por el usuario")
+
+
+def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
+    """Ejecuta un trabajo de reconstrucción completo y devuelve el informe.
+
+    ``progress_cb(fase, actual, total, mensaje)`` informa del avance;
+    ``cancel_event`` (``threading.Event``) permite cancelar entre páginas: se
+    lanza ``JobCancelled`` y el destino no se toca (la salida solo se escribe al
+    final, en un temporal que se mueve atómicamente)."""
     t0 = time.monotonic()
     cfg = cfg.resolved()
     src_path = Path(cfg.input_path).resolve()
@@ -308,16 +379,28 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
         selected = {p for p in selected if 1 <= p <= total}
 
         engine = get_engine(cfg.engine)
-        fontset = resolve_font_set(cfg.font, cfg.extra_font_dirs)
-        headings = resolve_font_set(cfg.font_headings, cfg.extra_font_dirs) if cfg.font_headings else None
-        cache = FontCache(fontset, headings)
+        selector = FontSelector(
+            fixed_family=cfg.font,
+            fixed_headings=cfg.font_headings,
+            mode=cfg.font_auto,
+            extra_candidates=tuple(cfg.font_candidates),
+            extra_dirs=tuple(cfg.extra_font_dirs),
+        )
 
         results: list[PageResult] = []
         workers = max(1, cfg.workers)
         with ThreadPoolExecutor(max_workers=workers) as pool:
             pending: dict[int, tuple] = {}
-            doc_model = _sample_document_model(pool, src, infos, selected, cfg, engine, pending)
+            _check_cancel(cancel_event)
+            _progress(progress_cb, "muestreo", 0, total, "Modelo del documento y elección de fuente")
+            doc_model, font_samples = _sample_document_model(pool, src, infos, selected, cfg, engine, pending)
             header_model = doc_model.header if doc_model is not None else None
+            _check_cancel(cancel_event, pool)
+            selector.choose_document(font_samples.body, font_samples.titles, font_samples.texts)
+            doc_size_pt = _document_body_size_pt(selector, font_samples)
+            if doc_size_pt:
+                selector.notes.append(f"tamaño de cuerpo medido por métrica: {doc_size_pt:.2f} pt")
+            cache = FontCache(selector.current, selector.headings)
 
             def submit(index: int) -> None:
                 """Renderiza y limpia a resolución nativa (barato) y lanza el OCR
@@ -329,6 +412,7 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                 pending[index] = (infos[index], work, binary_native, scale, source)
 
             for index in range(total):
+                _check_cancel(cancel_event, pool)
                 page_no = index + 1
                 info = infos[index]
                 _progress(progress_cb, "análisis", index, total, f"Página {page_no}/{total}")
@@ -453,9 +537,35 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
 
                 _progress(progress_cb, "reconstrucción", page_no, total, f"Reconstruyendo página {page_no}/{total}")
                 if action == "text":
-                    res = rebuild_page(
-                        out, src[index], img, layout, figures, cache, cfg, ocr, fallback_regions=fallback_regions
-                    )
+                    body_size_pt = None
+                    font_note = None
+                    doc_fontset = cache.fontset
+                    if ocr.engine != "pdf-layer":
+                        page_lines = [ln for b in layout.blocks for ln in b.lines]
+                        page_words = samples_from_lines(page_lines, kinds=("body",))
+                        page_fontset, font_note = selector.page_fontset(page_words, [ln.text for ln in page_lines])
+                        cache.fontset = page_fontset
+                        page_doc_size = doc_size_pt if page_fontset is doc_fontset else None
+                        body_size_pt = _page_body_size_pt(
+                            ink_metrics_for(page_fontset), page_words, img.sy, page_doc_size
+                        )
+                    try:
+                        res = rebuild_page(
+                            out,
+                            src[index],
+                            img,
+                            layout,
+                            figures,
+                            cache,
+                            cfg,
+                            ocr,
+                            fallback_regions=fallback_regions,
+                            body_size_pt=body_size_pt,
+                        )
+                    finally:
+                        cache.fontset = doc_fontset
+                    if font_note:
+                        res.notes.append(font_note)
                     res.notes.extend(notes)
                     res.notes.extend(header_notes)
                     if fallback_regions:
@@ -483,7 +593,12 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
                         )
                 results.append(res)
 
+        _check_cancel(cancel_event)
         _progress(progress_cb, "guardado", total, total, "Guardando PDF de salida")
+        try:
+            out.subset_fonts()
+        except Exception as exc:
+            selector.notes.append(f"no se pudo subsetear las fuentes ({type(exc).__name__}); embebidas completas")
         fd, tmp_name = tempfile.mkstemp(prefix="bookrebuilder_", suffix=".pdf", dir=str(dst_path.parent))
         os.close(fd)
         try:
@@ -503,6 +618,7 @@ def run_job(cfg: JobConfig, progress_cb=None) -> Report:
     report.dst_bytes = dst_path.stat().st_size
     report.duration_s = time.monotonic() - t0
     report.page_results = results
+    report.font_notes = list(selector.notes)
     confs = [r.mean_conf for r in results if r.words > 0]
     for r in results:
         if r.action == "rebuilt":

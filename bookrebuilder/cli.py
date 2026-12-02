@@ -13,15 +13,16 @@ Códigos de salida: 0 = correcto, 1 = algunas páginas fallaron, 2 = error grave
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
 import sys
-import time
 from pathlib import Path
 
 from . import __version__
-from .core.config import MODES, QUALITY_PRESETS, JobConfig, parse_page_range
+from .core.config import FONT_AUTO_MODES, MODES, QUALITY_PRESETS, JobConfig, parse_page_range
 from .core.ocr import engine_available
-from .core.pipeline import run_job
+from .core.pipeline import JobCancelled, run_job
+from .core.progress import EtaEstimator
 
 log = logging.getLogger("bookrebuilder")
 
@@ -51,6 +52,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--font", default=None, help='Fuente serif global, p. ej. "EB Garamond"')
     p.add_argument("--font-headings", default=None, help="Fuente para títulos (opcional)")
+    p.add_argument(
+        "--font-auto",
+        default="document",
+        choices=list(FONT_AUTO_MODES),
+        help="Elección de familia por métrica de tinta frente a las cajas OCR: document = una familia para todo "
+        "el libro (defecto), page = además permite cambiar en páginas claramente distintas, off = cadena por "
+        "defecto. --font fija la familia de cuerpo; el tamaño se mide igualmente por métrica",
+    )
+    p.add_argument(
+        "--font-candidates",
+        default=None,
+        help='Familias candidatas adicionales separadas por comas, p. ej. "Minion Pro,Sabon"',
+    )
+    p.add_argument(
+        "--font-dir",
+        action="append",
+        type=Path,
+        default=None,
+        help="Directorio adicional de fuentes (repetible)",
+    )
     p.add_argument(
         "--mode", default="balanced", choices=list(MODES), help="Nivel de reconstrucción (defecto: balanced)"
     )
@@ -103,39 +124,19 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-_ETA_WINDOW: list[tuple[int, float]] = []
-
-
-def _progress_bar(phase: str, current: int, total: int, message: str, t0: float, bar_width: int = 32) -> None:
-    """Barra de progreso con ETA suavizado por media móvil de las últimas páginas.
-
-    La ETA acumulada (elapsed/current) es muy pesimista al inicio por el
-    calentamiento (fuentes, primer modelo OCR), así que se estima la velocidad
-    con una ventana de las últimas ~10 páginas.
-    """
-    global _ETA_WINDOW
+def _progress_bar(
+    phase: str, current: int, total: int, message: str, eta_est: EtaEstimator, bar_width: int = 32
+) -> None:
+    """Barra de progreso con ETA suavizada (``core.progress.EtaEstimator``,
+    compartida con la GUI)."""
     pct = current / total if total else 0
     filled = int(bar_width * pct)
     bar = "█" * filled + "░" * (bar_width - filled)
-    now = time.monotonic()
-    elapsed = now - t0
-    _ETA_WINDOW.append((current, elapsed))
-    if len(_ETA_WINDOW) > 12:
-        _ETA_WINDOW.pop(0)
-    eta = 0.0
-    if len(_ETA_WINDOW) >= 2 and current < total:
-        c0, e0 = _ETA_WINDOW[0]
-        c1, e1 = _ETA_WINDOW[-1]
-        if c1 > c0 and e1 > e0:
-            rate = (c1 - c0) / (e1 - e0)
-            eta = (total - current) / rate if rate > 0 else 0.0
-    elif current and current < total:
-        eta = elapsed / current * (total - current)
+    elapsed, eta = eta_est.update(current, total)
     sys.stderr.write(f"\r[{bar}] {pct:6.1%} {phase:<14} {message:<40} {elapsed:5.1f}s ETA {eta:5.0f}s ")
     sys.stderr.flush()
-    if current >= total:
+    if current >= total and phase == "guardado":
         sys.stderr.write("\n")
-        _ETA_WINDOW.clear()
 
 
 def _make_preview(src_path: Path, dst_path: Path, out_dir: Path, n_pages: int) -> int:
@@ -164,6 +165,12 @@ def _make_preview(src_path: Path, dst_path: Path, out_dir: Path, n_pages: int) -
     return count
 
 
+def _split_families(spec: str | None) -> tuple[str, ...] | None:
+    if not spec:
+        return None
+    return tuple(f.strip() for f in spec.split(",") if f.strip()) or None
+
+
 def _job_from_args(args: argparse.Namespace, input_path: Path, output_path: Path | None) -> JobConfig:
     if args.config is not None:
         cfg = JobConfig.from_toml(
@@ -174,6 +181,12 @@ def _job_from_args(args: argparse.Namespace, input_path: Path, output_path: Path
             engine=args.engine if args.engine != "auto" else None,
             font=args.font,
             font_headings=args.font_headings,
+            font_auto=args.font_auto if args.font_auto != "document" else None,
+            font_candidates=_split_families(args.font_candidates),
+            extra_font_dirs=tuple(args.font_dir) if args.font_dir else None,
+            reuse_ocr_layer=args.reuse_ocr_layer if args.reuse_ocr_layer != "auto" else None,
+            ocr_layer_min_quality=args.ocr_layer_min_quality if args.ocr_layer_min_quality != 0.80 else None,
+            preview_pages=args.preview_pages if args.preview_pages != 5 else None,
             mode=args.mode if args.mode != "balanced" else None,
             quality=args.quality if args.quality != "medium" else None,
             pages=parse_page_range(args.pages) if args.pages else None,
@@ -196,6 +209,9 @@ def _job_from_args(args: argparse.Namespace, input_path: Path, output_path: Path
         engine=args.engine,
         font=args.font,
         font_headings=args.font_headings,
+        font_auto=args.font_auto,
+        font_candidates=_split_families(args.font_candidates) or (),
+        extra_font_dirs=tuple(args.font_dir or ()),
         mode=args.mode,
         quality=args.quality,
         pages=pages,
@@ -213,6 +229,13 @@ def _job_from_args(args: argparse.Namespace, input_path: Path, output_path: Path
         overwrite=args.overwrite,
         keep_temp=args.keep_temp,
     )
+
+
+def write_sidecar(report) -> Path:
+    """Escribe ``<salida>.informe.txt`` con el informe y las notas por página."""
+    sidecar = Path(report.dst).with_name(Path(report.dst).stem + ".informe.txt")
+    sidecar.write_text(report.detail_text(), encoding="utf-8")
+    return sidecar
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -274,12 +297,15 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
     try:
-        t0 = time.monotonic()
+        eta_est = EtaEstimator()
 
         def on_progress(phase, current, total, message):
-            _progress_bar(phase, current, total, message, t0)
+            _progress_bar(phase, current, total, message, eta_est)
 
         report = run_job(cfg, progress_cb=on_progress)
+    except JobCancelled as exc:
+        print(f"\n{exc}", file=sys.stderr)
+        return 2
     except (FileNotFoundError, FileExistsError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -290,15 +316,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print()
     print(report.to_text())
-    try:
-        sidecar = cfg.output_path.with_name(cfg.output_path.stem + ".informe.txt")
-        lines = [report.to_text(), "", "Notas por página:"]
-        for r in report.page_results:
-            if r.notes:
-                lines.append(f"  p{r.index + 1} [{r.action}]: " + " | ".join(r.notes))
-        sidecar.write_text("\n".join(lines), encoding="utf-8")
-    except OSError:
-        pass
+    with contextlib.suppress(OSError):
+        write_sidecar(report)
     if args.preview:
         out_dir = (
             Path(cfg.resolved().output_path)
