@@ -1,0 +1,329 @@
+"""Pipeline del motor — compartido por CLI y GUI.
+
+Orquesta por página: análisis -> imagen -> limpieza -> OCR (en paralelo con
+prefetch) -> layout -> figuras -> evaluación de calidad -> reconstrucción o
+conservación como imagen -> escritura del PDF de salida. El archivo original
+nunca se modifica: la salida se escribe en un temporal y se mueve al destino.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pymupdf
+
+from .config import JobConfig
+from .figures import detect_figures
+from .fonts import resolve_font_set
+from .image_clean import clean_image
+from .layout import _PAGE_NUMBER_RE, _bbox_of, _estimate_baseline, build_layout, is_suspicious_word
+from .model import FigureRegion, Line, OcrPage, PageResult, RawWord, Report
+from .ocr import get_engine
+from .pdf_analyzer import analyze_document
+from .quality import evaluate_page
+from .rebuild import FontCache, insert_fallback_image, new_output_page, rebuild_page
+from .renderer import PageImage, render_page
+
+
+def _progress(progress_cb, phase: str, current: int, total: int, message: str) -> None:
+    if progress_cb is not None:
+        progress_cb(phase, current, total, message)
+
+
+def _mean_conf(words) -> float:
+    return sum(w.conf for w in words) / len(words) if words else 0.0
+
+
+def _refine_region(engine, gray: np.ndarray, bbox, language: str, scale: int, psm: int, min_conf: float):
+    """Re-OCR de un recorte (bbox en píxeles de ``gray``) reescalado ``scale``x.
+
+    Devuelve la lista de palabras con coordenadas trasladadas al marco de
+    ``gray``, o None si el motor no produjo nada.
+    """
+    x0, y0, x1, y1 = (int(v) for v in bbox)
+    pad = 4
+    x0, y0 = max(0, x0 - pad), max(0, y0 - pad)
+    x1, y1 = min(gray.shape[1], x1 + pad), min(gray.shape[0], y1 + pad)
+    crop = gray[y0:y1, x0:x1]
+    if crop.size == 0:
+        return None
+    big = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    try:
+        res = engine.run(big, language, psm=psm)
+    except Exception:
+        return None
+    words = [
+        RawWord(
+            text=w.text,
+            x0=x0 + int(round(w.x0 / scale)),
+            y0=y0 + int(round(w.y0 / scale)),
+            x1=x0 + int(round(w.x1 / scale)),
+            y1=y0 + int(round(w.y1 / scale)),
+            conf=w.conf,
+            low_conf=w.conf < min_conf,
+        )
+        for w in res.words
+        if w.text.strip()
+    ]
+    return words or None
+
+
+def _refine_line(engine, gray, line: Line, language: str, min_conf: float):
+    """Re-OCR de una línea completa a 3x (psm 7) y re-OCRa las palabras con glifos
+    sospechosos. Devuelve (ok, fallback) donde fallback indica que la región debe
+    conservarse como imagen."""
+    old_text = line.text
+    new_words = _refine_region(engine, gray, line.bbox, language, scale=3, psm=7, min_conf=min_conf)
+    if new_words and (
+        _mean_conf(new_words) >= max(_mean_conf(line.words), min_conf) or len(new_words) > len(line.words)
+    ):
+        line.words = new_words
+        line.bbox = _bbox_of(new_words)
+        line.baseline_px = _estimate_baseline(new_words, line.bbox)
+        line.needs_refine = False
+    for w in line.words:
+        if is_suspicious_word(w.text) and not w.low_conf:
+            fixed = _refine_region(engine, gray, (w.x0, w.y0, w.x1, w.y1), language, scale=4, psm=8, min_conf=min_conf)
+            if fixed and len(fixed) == 1 and fixed[0].conf > w.conf and not is_suspicious_word(fixed[0].text):
+                w.text, w.conf = fixed[0].text, fixed[0].conf
+    if line.needs_refine and line.kind in ("header", "footer", "page_number", "footnote"):
+        low_ratio = sum(1 for w in line.words if w.low_conf) / max(1, len(line.words))
+        if low_ratio > 0.3:
+            return False, True
+        if line.kind == "page_number" and not _PAGE_NUMBER_RE.match(line.text.strip()):
+            return False, True
+        if (
+            line.kind in ("header", "footer")
+            and any(ch.isdigit() for ch in old_text)
+            and not any(ch.isdigit() for ch in line.text)
+        ):
+            return False, True
+        if _mean_conf([w for w in line.words if not w.low_conf]) < min_conf:
+            return False, True
+    return not line.needs_refine, False
+
+
+def run_job(cfg: JobConfig, progress_cb=None) -> Report:
+    """Ejecuta un trabajo de reconstrucción completo y devuelve el informe."""
+    t0 = time.monotonic()
+    cfg = cfg.resolved()
+    src_path = Path(cfg.input_path).resolve()
+    dst_path = Path(cfg.output_path).resolve()
+    if not src_path.is_file():
+        raise FileNotFoundError(f"No existe el archivo de entrada: {src_path}")
+    if src_path == dst_path:
+        raise ValueError("La salida debe ser distinta de la entrada (el original nunca se modifica)")
+    if dst_path.exists() and not cfg.overwrite:
+        raise FileExistsError(f"Ya existe {dst_path} (usa --overwrite para reemplazarla)")
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+
+    src = pymupdf.open(src_path)
+    out = pymupdf.open()
+    try:
+        out.set_metadata({k: v for k, v in (src.metadata or {}).items() if v})
+        infos = analyze_document(src)
+        total = src.page_count
+        selected = cfg.pages if cfg.pages is not None else set(range(1, total + 1))
+        selected = {p for p in selected if 1 <= p <= total}
+
+        engine = get_engine(cfg.engine)
+        fontset = resolve_font_set(cfg.font, cfg.extra_font_dirs)
+        headings = resolve_font_set(cfg.font_headings, cfg.extra_font_dirs) if cfg.font_headings else None
+        cache = FontCache(fontset, headings)
+
+        results: list[PageResult] = []
+        workers = max(1, cfg.workers)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            pending: dict[int, tuple] = {}
+
+            def submit(index: int) -> None:
+                """Renderiza y limpia a resolución nativa (barato) y lanza el OCR
+                en paralelo sobre la imagen reescalada a ``cfg.ocr_dpi``."""
+                info = infos[index]
+                img = render_page(src, index, dpi=cfg.dpi)
+                cleaned = clean_image(img.img)
+                scale = max(1.0, cfg.ocr_dpi / img.dpi) if img.dpi > 0 else 1.0
+                if scale > 1.0:
+                    h, w = cleaned.gray.shape
+                    size = (int(w * scale), int(h * scale))
+                    gray_ocr = cv2.resize(cleaned.gray, size, interpolation=cv2.INTER_CUBIC)
+                    color_ocr = cv2.resize(cleaned.color, size, interpolation=cv2.INTER_CUBIC)
+                else:
+                    gray_ocr = cleaned.gray
+                    color_ocr = cleaned.color
+                work = PageImage(
+                    img=color_ocr,
+                    sx=img.sx / scale,
+                    sy=img.sy / scale,
+                    ox=img.ox,
+                    oy=img.oy,
+                    dpi=img.dpi * scale,
+                    source=f"{img.source}+ocr{int(img.dpi * scale)}",
+                    raw_bytes=img.raw_bytes,
+                )
+                work.pack()
+                future = pool.submit(engine.run, gray_ocr, cfg.language)
+                pending[index] = (info, work, cleaned.binary, scale, future)
+
+            for index in range(total):
+                page_no = index + 1
+                info = infos[index]
+                _progress(progress_cb, "análisis", index, total, f"Página {page_no}/{total}")
+                if page_no not in selected:
+                    out.insert_pdf(src, from_page=index, to_page=index)
+                    results.append(PageResult(index=index, action="copied_range", notes=["fuera del rango --pages"]))
+                    continue
+                if info.has_digital_text:
+                    out.insert_pdf(src, from_page=index, to_page=index)
+                    results.append(PageResult(index=index, action="copied_text", notes=["ya tenía texto digital"]))
+                    continue
+                if info.is_blank:
+                    new_output_page(out, src[index])
+                    results.append(PageResult(index=index, action="blank"))
+                    continue
+
+                if index not in pending:
+                    submit(index)
+                for ahead in range(1, workers + 1):
+                    j = index + ahead
+                    if (
+                        j < total
+                        and j not in pending
+                        and (j + 1) in selected
+                        and not infos[j].has_digital_text
+                        and not infos[j].is_blank
+                    ):
+                        submit(j)
+
+                _progress(progress_cb, "ocr", page_no, total, f"OCR página {page_no}/{total}")
+                w_info, img, binary_native, scale, future = pending.pop(index)
+                try:
+                    ocr = future.result()
+                except Exception as exc:
+                    new_output_page(out, src[index])
+                    insert_fallback_image(out[-1], img, cfg.image_quality)
+                    results.append(
+                        PageResult(index=index, action="image_fallback", notes=[f"REVISAR: error de OCR: {exc}"])
+                    )
+                    continue
+
+                if scale > 1.0:
+                    binary_ocr = cv2.resize(binary_native, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
+                else:
+                    binary_ocr = binary_native
+                layout = build_layout(ocr, binary_ocr, min_conf=cfg.min_word_conf)
+                fallback_regions: list = []
+                if any(ln.needs_refine for b in layout.blocks for ln in b.lines):
+                    gray_ocr = cv2.cvtColor(img.color(), cv2.COLOR_BGR2GRAY)
+                    for block in layout.blocks:
+                        for line in block.lines:
+                            if line.kind == "rule" or not line.needs_refine:
+                                continue
+                            ok, fb = _refine_line(engine, gray_ocr, line, cfg.language, cfg.min_word_conf)
+                            if fb:
+                                fallback_regions.append(line.bbox)
+                if cfg.keep_figures:
+                    if scale > 1.0:
+                        ocr_native = OcrPage(
+                            words=[
+                                RawWord(
+                                    text=w.text,
+                                    x0=int(w.x0 / scale),
+                                    y0=int(w.y0 / scale),
+                                    x1=int(w.x1 / scale),
+                                    y1=int(w.y1 / scale),
+                                    conf=w.conf,
+                                    block_hint=w.block_hint,
+                                    line_hint=w.line_hint,
+                                )
+                                for w in ocr.words
+                            ],
+                            img_w=binary_native.shape[1],
+                            img_h=binary_native.shape[0],
+                            engine=ocr.engine,
+                        )
+                    else:
+                        ocr_native = ocr
+                    figs_native = detect_figures(
+                        binary_native,
+                        ocr_native,
+                        min_area_frac=cfg.figure_min_area_frac,
+                        keep_dubious=cfg.keep_dubious_figures,
+                    )
+                    figures = [
+                        FigureRegion(
+                            bbox=(f.bbox[0] * scale, f.bbox[1] * scale, f.bbox[2] * scale, f.bbox[3] * scale),
+                            kind=f.kind,
+                            dubious=f.dubious,
+                        )
+                        for f in figs_native
+                    ]
+                else:
+                    figures = []
+                action, notes = evaluate_page(ocr, w_info, cfg)
+
+                _progress(progress_cb, "reconstrucción", page_no, total, f"Reconstruyendo página {page_no}/{total}")
+                if action == "text":
+                    res = rebuild_page(
+                        out, src[index], img, layout, figures, cache, cfg, ocr, fallback_regions=fallback_regions
+                    )
+                    res.notes.extend(notes)
+                    if fallback_regions:
+                        res.notes.append(
+                            f"{len(fallback_regions)} región(es) conservada(s) como imagen por baja confianza"
+                        )
+                else:
+                    page = new_output_page(out, src[index])
+                    insert_fallback_image(page, img, cfg.image_quality)
+                    res = PageResult(
+                        index=index,
+                        action="image_fallback",
+                        words=len(ocr.words),
+                        mean_conf=ocr.mean_conf,
+                        notes=notes,
+                    )
+                results.append(res)
+
+        _progress(progress_cb, "guardado", total, total, "Guardando PDF de salida")
+        fd, tmp_name = tempfile.mkstemp(prefix="bookrebuilder_", suffix=".pdf", dir=str(dst_path.parent))
+        os.close(fd)
+        try:
+            out.save(tmp_name, garbage=4, deflate=True)
+            os.replace(tmp_name, dst_path)
+        except Exception:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            raise
+    finally:
+        out.close()
+        src.close()
+
+    report = Report(src=src_path, dst=dst_path, pages_total=total)
+    report.src_bytes = src_path.stat().st_size
+    report.dst_bytes = dst_path.stat().st_size
+    report.duration_s = time.monotonic() - t0
+    report.page_results = results
+    confs = [r.mean_conf for r in results if r.words > 0]
+    for r in results:
+        if r.action == "rebuilt":
+            report.pages_rebuilt += 1
+        elif r.action == "image_fallback":
+            report.pages_image_fallback += 1
+        elif r.action == "blank":
+            report.pages_blank += 1
+        else:
+            report.pages_copied += 1
+        report.words_total += r.words
+        report.figures_kept += r.figures
+        if r.needs_review:
+            report.review_pages.append(r.index + 1)
+    if confs:
+        report.mean_conf = sum(confs) / len(confs)
+    return report

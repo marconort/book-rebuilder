@@ -1,0 +1,88 @@
+"""Módulo 1 — análisis del PDF de entrada.
+
+Detecta número de páginas, dimensiones, orientación, resolución de las
+imágenes embebidas, modo de color, páginas con texto digital ya presente y
+páginas (casi) vacías.
+"""
+
+from __future__ import annotations
+
+import pymupdf
+
+from .model import PageInfo
+
+_BLANK_INK_FRACTION = 0.0008
+_COLOR_SATURATION_THRESHOLD = 8.0
+
+
+def _classify_color(pix: pymupdf.Pixmap) -> str:
+    """Clasifica una página renderizada a baja resolución como color/grises/bn."""
+    import numpy as np
+
+    arr = np.frombuffer(pix.samples, np.uint8)
+    if pix.n >= 3:
+        arr = arr.reshape(pix.height, pix.width, pix.n)[:, :, :3]
+        sat = np.abs(arr[:, :, 0].astype(int) - arr[:, :, 2].astype(int)).mean()
+        if sat > _COLOR_SATURATION_THRESHOLD:
+            return "color"
+        gray = arr.mean(axis=2)
+    else:
+        gray = arr.reshape(pix.height, pix.width)
+    frac_extreme = float(((gray < 60) | (gray > 220)).mean())
+    return "bn" if frac_extreme > 0.02 and float(gray.std()) > 40 else "grises"
+
+
+def analyze_page(doc: pymupdf.Document, index: int) -> PageInfo:
+    """Analiza la página ``index`` (0-based) del documento."""
+    page = doc[index]
+    rect = page.rect
+    words = page.get_text("words")
+    has_text = len(words) > 0
+
+    image_dpi = None
+    best_area = 0.0
+    for img in page.get_images(full=True):
+        xref = img[0]
+        try:
+            rects = page.get_image_rects(xref)
+        except Exception:
+            continue
+        for r in rects:
+            area = r.width * r.height
+            if area > best_area:
+                best_area = area
+                try:
+                    info = doc.extract_image(xref)
+                    iw = info["width"]
+                    image_dpi = iw / (r.width / 72.0) if r.width > 0 else None
+                except Exception:
+                    image_dpi = None
+    page_area = rect.width * rect.height
+    image_covers = page_area > 0 and best_area >= 0.9 * page_area
+
+    pix = page.get_pixmap(dpi=72, colorspace=pymupdf.csRGB, alpha=False)
+    import numpy as np
+
+    arr = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, pix.n)[:, :, :3]
+    gray = arr.mean(axis=2)
+    ink_fraction = float((gray < 200).mean())
+    color_mode = _classify_color(pix)
+    is_blank = ink_fraction < _BLANK_INK_FRACTION
+
+    return PageInfo(
+        index=index,
+        width_pt=rect.width,
+        height_pt=rect.height,
+        rotation=page.rotation,
+        has_digital_text=has_text,
+        is_blank=is_blank,
+        color_mode=color_mode,
+        image_dpi=image_dpi,
+        image_covers_page=image_covers,
+        ink_fraction=ink_fraction,
+    )
+
+
+def analyze_document(doc: pymupdf.Document) -> list[PageInfo]:
+    """Analiza todas las páginas del documento."""
+    return [analyze_page(doc, i) for i in range(doc.page_count)]
