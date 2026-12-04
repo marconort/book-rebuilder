@@ -91,17 +91,26 @@ def _line_font_size(font: pymupdf.Font, text: str, target_w_pt: float, fs0: floa
 _BODY_KINDS = ("body", "footnote", "header", "footer", "page_number")
 
 
-def _line_spans(words):
+def _line_spans(words, holes=()):
     """Parte la línea en tramos consecutivos con el mismo estilo (bold, italic),
-    usando los flags por palabra (el estilo de línea ya se propagó a las palabras)."""
+    usando los flags por palabra (el estilo de línea ya se propagó a las palabras).
+    Un hueco (palabra conservada como imagen) también corta el tramo: lo que
+    sigue al hueco empieza en su x original y no invade el recorte."""
     spans = []
+    prev = None
     for w in words:
         style = (w.bold, w.italic)
-        if spans and spans[-1][0] == style:
+        cut = prev is not None and _hole_between(prev, w, holes)
+        if spans and spans[-1][0] == style and not cut:
             spans[-1][1].append(w)
         else:
             spans.append((style, [w]))
+        prev = w
     return spans
+
+
+def _hole_between(a, b, holes) -> bool:
+    return any(a.x1 <= (h[0] + h[2]) / 2 <= b.x0 for h in holes)
 
 
 def _word_layout(img: PageImage, line: Line, spans, cache: FontCache, fontset: FontSet, fs: float):
@@ -138,6 +147,7 @@ def _place_line(
     body_fs_pt: float = 0.0,
     justify_right_px: float = 0.0,
     size_k: float = 1.0,
+    holes: list | None = None,
 ) -> None:
     """Dibuja una línea como texto vectorial en su posición original.
 
@@ -177,13 +187,15 @@ def _place_line(
                 else pymupdf.Font(fontname=base14_name())
             )
             fs = _line_font_size(font0, line.text, (line.bbox[2] - line.bbox[0]) * img.sx, fs)
+    holes = holes or []
     if line.leader is not None:
-        _place_leader_line(page, img, line, cache, fontset, fs, base_pt)
+        _place_leader_line(page, img, line, cache, fontset, fs, base_pt, holes)
         return
-    spans = _line_spans(words)
+    spans = _line_spans(words, holes)
     word_fit = None
     if (
-        placement != "block"
+        not holes
+        and placement != "block"
         and line.kind in _BODY_KINDS
         and justify_right_px > 0
         and len(words) >= 4
@@ -216,7 +228,12 @@ def _place_line(
         text = " ".join(w.text for w in span_words)
         x = img.x_pt(span_words[0].x0)
         space_w = font.text_length(" ", fontsize=fs)
-        if span_idx > 0 and prev_end is not None and (x < prev_end + space_w or x > prev_end + _MAX_SPAN_GAP * space_w):
+        after_hole = span_idx > 0 and _hole_between(spans[span_idx - 1][1][-1], span_words[0], holes)
+        if after_hole and prev_end is not None:
+            x = max(x, prev_end + space_w)  # tras un recorte: su x original, sin pisar
+        elif (
+            span_idx > 0 and prev_end is not None and (x < prev_end + space_w or x > prev_end + _MAX_SPAN_GAP * space_w)
+        ):
             # el tramo sigue al anterior con un espacio normal: si la fuente
             # digital es más ancha (versalitas) se solaparían, y si es más
             # estrecha quedaría un hueco que la extracción parte en otra
@@ -263,7 +280,9 @@ def _draw_dots(page, img: PageImage, run, cache: FontCache, fontset: FontSet, fs
     return len(xs)
 
 
-def _place_leader_line(page, img: PageImage, line: Line, cache: FontCache, fontset: FontSet, fs: float, base_pt):
+def _place_leader_line(
+    page, img: PageImage, line: Line, cache: FontCache, fontset: FontSet, fs: float, base_pt, holes=()
+):
     """Entrada de índice (D14): título donde estaba, guía de puntos reales y
     número anclado a su borde derecho original (los números de un índice van
     alineados a la derecha). Nunca se re-justifica: estirar los huecos movería
@@ -274,7 +293,7 @@ def _place_leader_line(page, img: PageImage, line: Line, cache: FontCache, fonts
     pre = [w for w in line.words if w.cx < mid]
     post = [w for w in line.words if w.cx >= mid]
     left_pt = None
-    for (bold, italic), span_words in _line_spans(pre):
+    for (bold, italic), span_words in _line_spans(pre, holes):
         file = fontset.file_for(bold=bold, italic=italic)
         font, alias, fontfile = cache.entry(file, bold, italic)
         text = " ".join(w.text for w in span_words)
@@ -290,6 +309,12 @@ def _place_leader_line(page, img: PageImage, line: Line, cache: FontCache, fonts
         text = " ".join(w.text for w in span_words)
         x = img.x_pt(span_words[-1].x1) - font.text_length(text, fontsize=fs)
         placed_post.append((x, text, alias, fontfile))
+    # una palabra conservada como imagen antes de la guía: los puntos empiezan
+    # después del recorte, no encima ('«el segundo [tsunami»] . . .')
+    for h in holes:
+        if (h[0] + h[2]) / 2 < mid:
+            hx = img.x_pt(h[2])
+            left_pt = hx if left_pt is None else max(left_pt, hx)
     right_pt = placed_post[0][0] if placed_post else None
     if right_pt is None and run.tail_bbox is not None:
         right_pt = img.x_pt(run.tail_bbox[0])  # número conservado como imagen
@@ -519,6 +544,22 @@ def new_output_page(out_doc: pymupdf.Document, src_page: pymupdf.Page) -> pymupd
     return page
 
 
+def _line_holes(line: Line, regions) -> list:
+    """Regiones conservadas como imagen que caen en el renglón de la línea sin
+    cubrir sus palabras (palabras ilegibles recortadas): huecos a respetar."""
+    if not regions or not line.words:
+        return []
+    y0, y1 = line.bbox[1], line.bbox[3]
+    h = max(1.0, y1 - y0)
+    return [
+        r
+        for r in regions
+        if y0 - 0.3 * h <= (r[1] + r[3]) / 2 <= y1 + 0.3 * h
+        and r[0] < line.bbox[2] + 2 * h
+        and r[2] > line.bbox[0] - 2 * h
+    ]
+
+
 def _in_fallback(line: Line, regions) -> bool:
     """True si la línea está conservada como imagen: sus PALABRAS quedan cubiertas
     (más de la mitad de su área) por las regiones de fallback. Antes bastaba con
@@ -626,6 +667,7 @@ def rebuild_page(
                             body_fs_pt=body_fs_pt,
                             justify_right_px=justify_right_px,
                             size_k=size_k,
+                            holes=_line_holes(line, fallback_regions),
                         )
             n_lines += len(block.lines)
         else:
@@ -644,6 +686,7 @@ def rebuild_page(
                         body_fs_pt=body_fs_pt,
                         justify_right_px=justify_right_px,
                         size_k=size_k,
+                        holes=_line_holes(line, fallback_regions),
                     )
                 n_lines += 1
     # guías que no se pudieron asociar a ninguna línea: se dibujan solas

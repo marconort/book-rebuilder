@@ -57,3 +57,34 @@ def test_word_region_does_not_drop_whole_line():
     line = Line(words=words, bbox=(320, 100, 960, 140))
     assert not _in_fallback(line, [(470, 95, 650, 145)])  # región de una palabra perdida
     assert _in_fallback(line, [(310, 95, 970, 145)])  # región de línea completa
+
+
+def test_text_after_an_image_word_keeps_its_x_and_never_covers_the_crop():
+    """Una palabra conservada como imagen deja un hueco: la línea no se re-justifica
+    y lo que sigue empieza en su x original (antes 'la mente' pisaba 'humana')."""
+    import pymupdf
+
+    from bookrebuilder.core.fonts import resolve_font_set
+    from bookrebuilder.core.rebuild import FontCache, _line_holes, _place_line
+    from bookrebuilder.core.renderer import PageImage
+
+    img = PageImage(img=None, sx=0.24, sy=0.24, dpi=300)
+    words = [RawWord(t, 100 + 260 * k, 100, 300 + 260 * k, 150, 95) for k, t in enumerate(["recrear", "la", "mente"])]
+    words.append(RawWord("49", 2300, 100, 2380, 150, 95))
+    hole = (900, 100, 1200, 150)  # 'humana' como imagen entre 'mente' y '49'
+    line = Line(words=words, bbox=(100, 100, 2380, 150), font_px=50, baseline_px=140)
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=400)
+    _place_line(
+        page,
+        img,
+        line,
+        FontCache(resolve_font_set()),
+        "line",
+        body_fs_pt=12,
+        justify_right_px=2380,
+        holes=_line_holes(line, [hole]),
+    )
+    boxes = {w[4]: w for w in page.get_text("words")}
+    assert boxes["49"][0] >= 1200 * 0.24 - 0.5, "lo que sigue al hueco no lo invade"
+    assert boxes["mente"][2] <= 900 * 0.24 + 0.5 or boxes["mente"][0] < 900 * 0.24

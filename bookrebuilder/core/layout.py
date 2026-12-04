@@ -387,7 +387,8 @@ def _inside_word(bbox, lines: list[Line]) -> bool:
     for ln in lines:
         for w in ln.words:
             ix = min(x1, w.x1) - max(x0, w.x0)
-            if ix > 0.5 * (x1 - x0) and w.y0 <= (y0 + y1) / 2 <= w.y1:
+            # el borde superior de los glifos puede quedar justo encima de la caja
+            if ix > 0.5 * (x1 - x0) and w.y0 - 0.25 * (w.y1 - w.y0) <= (y0 + y1) / 2 <= w.y1:
                 return True
     return False
 
