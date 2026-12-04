@@ -26,6 +26,7 @@ from .fontmatch import FontSelector, WordSample, estimate_size_px, ink_metrics_f
 from .headers import MAX_SAMPLES, MIN_SAMPLES, apply_header_model
 from .image_clean import clean_image
 from .layout import _PAGE_NUMBER_RE, _bbox_of, _estimate_baseline, build_layout, group_lines, is_suspicious_word
+from .leaders import attach_leaders, detect_leaders, erase_leaders, erase_leaders_mask
 from .model import Block, FigureRegion, Line, OcrPage, PageLayout, PageResult, RawWord, Report
 from .ocr import get_engine
 from .pdf_analyzer import analyze_document, layer_quality, ocr_from_pdf_layer
@@ -53,6 +54,10 @@ def _layer_ocr_for(src, index: int, info, work: PageImage, cfg: JobConfig):
     fiable); 'never' no reutiliza. Así no se re-OCRea una imagen que ya trae un
     buen OCR con coordenadas (p. ej. 'Mandela' no pasa a 'Mandcla')."""
     if cfg.reuse_ocr_layer == "never" or not info.has_ocr_layer:
+        return None
+    if work.leaders:
+        # página de índice: la capa trae las guías de puntos leídas como letras
+        # (D14) y pierde títulos/números; se re-OCRea la imagen sin guías
         return None
     layer = ocr_from_pdf_layer(src[index], work)
     if layer is None:
@@ -168,8 +173,17 @@ def _prepare_page(src, index: int, cfg: JobConfig):
         source=f"{img.source}+ocr{int(img.dpi * scale)}",
         raw_bytes=img.raw_bytes,
     )
+    leaders = detect_leaders(gray_ocr)
+    if leaders:
+        gray_ocr = gray_ocr.copy()
+        erase_leaders(gray_ocr, leaders)
+        binary = cleaned.binary.copy()
+        erase_leaders_mask(binary, leaders, scale=scale)
+    else:
+        binary = cleaned.binary
+    work.leaders = leaders
     work.pack()
-    return work, cleaned.binary, scale, gray_ocr
+    return work, binary, scale, gray_ocr
 
 
 class FontSamples:
@@ -325,6 +339,71 @@ def _refine_footnote_region(engine, gray, layout: PageLayout, language: str, min
     return bbox if old_mean < min_conf else None
 
 
+def _dirty_leader_numbers(layout: PageLayout) -> list:
+    """(línea, caja) de las entradas de índice cuyo número (lo que queda a la
+    derecha de la guía) no es fiable: no es un número de página limpio ('26:',
+    '35)') o su nº de dígitos no cuadra con su anchura frente al resto de números
+    de la página ('5717' leído en la caja de '577')."""
+    entries = []
+    for b in layout.blocks:
+        for ln in b.lines:
+            if ln.leader is None:
+                continue
+            mid = (ln.leader.x0 + ln.leader.x1) / 2
+            post = [w for w in ln.words if w.cx >= mid]
+            if post:
+                entries.append((ln, post, "".join(w.text for w in post).strip()))
+    clean = [(max(1, p[-1].x1 - p[0].x0)) / len(t) for _, p, t in entries if _PAGE_NUMBER_RE.match(t) and len(t) >= 2]
+    digit_w = float(np.median(clean)) if len(clean) >= 3 else 0.0
+    out = []
+    for ln, post, text in entries:
+        bad = not _PAGE_NUMBER_RE.match(text)
+        if not bad and digit_w > 0:
+            per = (post[-1].x1 - post[0].x0) / len(text)
+            bad = abs(per / digit_w - 1.0) > _DIGIT_WIDTH_TOL
+        if bad:
+            out.append((ln, _bbox_of(post)))
+    return out
+
+
+_DIGIT_WIDTH_TOL = 0.20  # cifras de imprenta: ancho tabular
+
+
+def _recover_leader_number(
+    engine, gray: np.ndarray, layout: PageLayout, box, cfg: JobConfig, line: Line | None = None
+) -> bool:
+    """Re-OCR (psm 7, 4x) del número de una entrada de índice que falta o salió
+    sucio; si sale un número limpio se coloca en la línea de su guía
+    (sustituyendo lo que hubiera a la derecha de la guía)."""
+    words = _refine_region(engine, gray, box, cfg.language, scale=4, psm=7, min_conf=cfg.min_word_conf)
+    if not words:
+        return False
+    text = "".join(w.text for w in words).strip()
+    if not _PAGE_NUMBER_RE.match(text) or any(w.low_conf for w in words):
+        return False
+    target = line
+    if target is None:
+        cy = (box[1] + box[3]) / 2
+        for b in layout.blocks:
+            for ln in b.lines:
+                if ln.leader is not None and abs(ln.leader.cy - cy) <= (box[3] - box[1]):
+                    target = ln
+    if target is None:
+        return False
+    mid = (target.leader.x0 + target.leader.x1) / 2
+    target.words = [w for w in target.words if w.cx < mid]
+    merged = RawWord(
+        text=text,
+        x0=min(w.x0 for w in words),
+        y0=min(w.y0 for w in words),
+        x1=max(w.x1 for w in words),
+        y1=max(w.y1 for w in words),
+        conf=min(w.conf for w in words),
+    )
+    target.words = sorted([*target.words, merged], key=lambda w: w.x0)
+    return True
+
+
 def _fallback_covers_page(layout: PageLayout, fallback_regions: list) -> bool:
     """True si las regiones fallback cubren > 90 % de las líneas de texto: la
     página quedaría casi vacía de texto vectorial, así que es mejor conservarla
@@ -467,6 +546,29 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                     model=doc_model,
                 )
                 fallback_regions: list = []
+                leader_notes: list[str] = []
+                if img.leaders:
+                    removed, missing = attach_leaders(layout, img.leaders)
+                    dirty = _dirty_leader_numbers(layout)
+                    if missing or dirty:
+                        gray_fix = cv2.cvtColor(img.color(), cv2.COLOR_BGR2GRAY)
+                        erase_leaders(gray_fix, img.leaders)
+                        for line, box in [*((None, b) for b in missing), *dirty]:
+                            if not _recover_leader_number(engine, gray_fix, layout, box, cfg, line=line):
+                                fallback_regions.append(box)
+                                if line is not None:
+                                    mid = (line.leader.x0 + line.leader.x1) / 2
+                                    line.words = [w for w in line.words if w.cx < mid]
+                                    if line.words:
+                                        line.bbox = _bbox_of(line.words)
+                                leader_notes.append(
+                                    "REVISAR: número de una entrada de índice ilegible; zona conservada como imagen"
+                                )
+                    leader_notes.append(
+                        f"índice: {len(img.leaders)} guía(s) de puntos detectadas en la imagen, borradas antes del OCR "
+                        f"y dibujadas como puntos reales"
+                        + (f" ({removed} token(s) residual(es) descartados)" if removed else "")
+                    )
                 footnote_dubious = any(
                     ln.kind == "footnote" and (ln.needs_refine or any(w.low_conf for w in ln.words))
                     for b in layout.blocks
@@ -474,6 +576,7 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                 )
                 if any(ln.needs_refine for b in layout.blocks for ln in b.lines) or footnote_dubious:
                     gray_ocr = cv2.cvtColor(img.color(), cv2.COLOR_BGR2GRAY)
+                    erase_leaders(gray_ocr, img.leaders)
                     for block in layout.blocks:
                         for line in block.lines:
                             if line.kind in ("rule", "footnote") or not line.needs_refine:
@@ -568,6 +671,7 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                         res.notes.append(font_note)
                     res.notes.extend(notes)
                     res.notes.extend(header_notes)
+                    res.notes.extend(leader_notes)
                     if fallback_regions:
                         res.notes.append(
                             f"{len(fallback_regions)} región(es) conservada(s) como imagen por baja confianza o cabecera dudosa"

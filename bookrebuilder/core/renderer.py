@@ -7,7 +7,7 @@ no trivial), la renderiza con PyMuPDF a ``dpi``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
@@ -27,6 +27,7 @@ class PageImage:
     source: str = "rendered"
     raw_bytes: bytes | None = None
     _packed: bytes | None = None
+    leaders: list = field(default_factory=list)  # guías de índice (leaders.LeaderRun), px de OCR
 
     @property
     def w(self) -> int:

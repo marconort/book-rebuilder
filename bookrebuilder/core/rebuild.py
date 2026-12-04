@@ -27,6 +27,7 @@ from .config import JobConfig
 from .figures import classify_figure
 from .fonts import FontSet, base14_name
 from .image_clean import clean_figure_crop
+from .leaders import dot_positions
 from .model import Block, FigureRegion, Line, OcrPage, PageLayout, PageResult
 from .renderer import PageImage
 
@@ -154,7 +155,10 @@ def _place_line(
     el tamaño de cuerpo medido por métrica y el heurístico de la página.
     """
     words = line.words
-    if not words or not "".join(w.text for w in words).strip():
+    if line.leader is None and (not words or not "".join(w.text for w in words).strip()):
+        return
+    if not words:
+        _draw_dots(page, img, line.leader, cache, cache.fontset, body_fs_pt, None, None, None)
         return
     fontset = cache.set_for(line, cache.headings)
     base_pt = img.y_pt(line.baseline_px)
@@ -172,6 +176,9 @@ def _place_line(
                 else pymupdf.Font(fontname=base14_name())
             )
             fs = _line_font_size(font0, line.text, (line.bbox[2] - line.bbox[0]) * img.sx, fs)
+    if line.leader is not None:
+        _place_leader_line(page, img, line, cache, fontset, fs, base_pt)
+        return
     spans = _line_spans(words)
     word_fit = None
     if (
@@ -218,6 +225,68 @@ def _place_line(
             fontsize=fs,
             color=(0, 0, 0),
         )
+
+
+def _draw_dots(page, img: PageImage, run, cache: FontCache, fontset: FontSet, fs: float, base_pt, left_pt, right_pt):
+    """Dibuja la guía como puntos ``.`` REALES (texto) en las posiciones medidas,
+    prolongada con el mismo paso hasta ``left_pt`` (fin del título) y
+    ``right_pt`` (inicio del número). Devuelve el nº de puntos dibujados."""
+    if fs <= 0:
+        fs = max(6.0, run.dot_h * 4.0 * img.sy)
+    font, alias, fontfile = cache.entry(fontset.file_for(), False, False)
+    dot_w = font.text_length(".", fontsize=fs)
+    pitch = run.pitch * img.sx
+    xs = [img.x_pt(x) for x in dot_positions(run)]
+    lo = left_pt + 0.6 * pitch if left_pt is not None else None
+    hi = right_pt - 0.6 * pitch if right_pt is not None else None
+    if lo is not None:
+        while xs and xs[0] - pitch >= lo:
+            xs.insert(0, xs[0] - pitch)
+        xs = [x for x in xs if x - dot_w / 2 >= left_pt + 0.45 * pitch]
+    if hi is not None:
+        while xs and xs[-1] + pitch <= hi:
+            xs.append(xs[-1] + pitch)
+        xs = [x for x in xs if x + dot_w / 2 <= right_pt - 0.45 * pitch]
+    if base_pt is None:
+        base_pt = img.y_pt(run.cy + run.dot_h / 2)
+    for x in xs:
+        page.insert_text((x - dot_w / 2, base_pt), ".", fontname=alias, fontfile=fontfile, fontsize=fs, color=(0, 0, 0))
+    return len(xs)
+
+
+def _place_leader_line(page, img: PageImage, line: Line, cache: FontCache, fontset: FontSet, fs: float, base_pt):
+    """Entrada de índice (D14): título donde estaba, guía de puntos reales y
+    número anclado a su borde derecho original (los números de un índice van
+    alineados a la derecha). Nunca se re-justifica: estirar los huecos movería
+    el título y el número. Orden de dibujo = orden de lectura, así la extracción
+    da ``título . . . N``."""
+    run = line.leader
+    mid = (run.x0 + run.x1) / 2
+    pre = [w for w in line.words if w.cx < mid]
+    post = [w for w in line.words if w.cx >= mid]
+    left_pt = None
+    for (bold, italic), span_words in _line_spans(pre):
+        file = fontset.file_for(bold=bold, italic=italic)
+        font, alias, fontfile = cache.entry(file, bold, italic)
+        text = " ".join(w.text for w in span_words)
+        x = img.x_pt(span_words[0].x0)
+        if left_pt is not None:
+            x = max(x, left_pt + font.text_length(" ", fontsize=fs))
+        page.insert_text((x, base_pt), text, fontname=alias, fontfile=fontfile, fontsize=fs, color=(0, 0, 0))
+        left_pt = x + font.text_length(text, fontsize=fs)
+    placed_post = []
+    for (bold, italic), span_words in _line_spans(post):
+        file = fontset.file_for(bold=bold, italic=italic)
+        font, alias, fontfile = cache.entry(file, bold, italic)
+        text = " ".join(w.text for w in span_words)
+        x = img.x_pt(span_words[-1].x1) - font.text_length(text, fontsize=fs)
+        placed_post.append((x, text, alias, fontfile))
+    right_pt = placed_post[0][0] if placed_post else None
+    if right_pt is None and run.tail_bbox is not None:
+        right_pt = img.x_pt(run.tail_bbox[0])  # número conservado como imagen
+    _draw_dots(page, img, run, cache, fontset, fs, base_pt, left_pt, right_pt)
+    for x, text, alias, fontfile in placed_post:
+        page.insert_text((x, base_pt), text, fontname=alias, fontfile=fontfile, fontsize=fs, color=(0, 0, 0))
 
 
 def _wrap_height(font: pymupdf.Font, text: str, width_pt: float, fs: float, lineheight: float) -> float:
@@ -520,7 +589,9 @@ def rebuild_page(
     for block in layout.blocks:
         if _block_mostly_inside_figure(block, fig_rects):
             continue
-        reflow = cfg.placement == "block" or any(_line_has_broken_geometry(ln) for ln in block.lines)
+        reflow = (cfg.placement == "block" or any(_line_has_broken_geometry(ln) for ln in block.lines)) and not any(
+            ln.leader is not None for ln in block.lines
+        )
         if reflow:
             if not _place_block_reflow(page, img, block, cache):
                 for line in block.lines:
@@ -554,6 +625,10 @@ def rebuild_page(
                         size_k=size_k,
                     )
                 n_lines += 1
+    # guías que no se pudieron asociar a ninguna línea: se dibujan solas
+    for run in img.leaders:
+        if not run.attached:
+            _draw_dots(page, img, run, cache, cache.fontset, body_fs_pt, None, None, None)
 
     return PageResult(
         index=src_page.number,

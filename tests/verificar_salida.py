@@ -34,6 +34,7 @@ MAX_DIF_PALABRAS = 0.15  # ±15% de palabras por página
 MAX_ESTILOS_CUERPO = 20  # máx. palabras estilizadas fuera de títulos/headers/notas
 MAX_BARRAS_CUERPO = 0  # cero barras negras fuera de la zona de notas
 MIN_TOKENS_OK = 0.80  # 80% de tokens de la referencia presentes y en orden
+MAX_BASURA_GUIAS = 0  # cero tokens basura en guías de índice (D14)
 Y_HEADER = 120  # pt: por encima = header
 FRAC_PIE = 0.80  # y > 80% de la altura = zona de nota al pie (con su filete)
 
@@ -102,6 +103,35 @@ def filete_pie(page) -> int:
     return n
 
 
+_GUIA_MIXTA = re.compile(r"^(?=(?:.*\.){3})(?=.*[^\W\d_]|.*\d).{4,}$")
+_ABREVIATURA = re.compile(r"^(?:[^\W\d_]{1,3}\.){2,}[,;:)]?$")
+_GUIA_LETRAS = re.compile(r"^(?=(?:.*[oO0]){3})[oOcC0mnrue]{6,}$")
+
+
+def basura_guias(page) -> list[str]:
+    """Tokens basura procedentes de guías de puntos de índice (D14).
+
+    - token que mezcla al menos dos puntos con letras/cifras
+      ('....0oooocooccrrren', '.....ooom...o');
+    - token de 6+ letras solo del repertorio en que el OCR convierte los puntos
+      ('oooooooooo', 'ommmnoo');
+    - en una línea con guía (>= 3 tokens '.'), cualquier token entre el primer y
+      el último punto que no sea un punto.
+    Un índice bien reconstruido da cero."""
+    res = []
+    lines: dict[tuple, list] = {}
+    for w in page.get_text("words"):
+        lines.setdefault((w[5], w[6]), []).append(w[4])
+    for toks in lines.values():
+        for t in toks:
+            if (_GUIA_MIXTA.match(t) and not _ABREVIATURA.match(t)) or _GUIA_LETRAS.match(t):
+                res.append(t)
+        dots = [k for k, t in enumerate(toks) if t == "."]
+        if len(dots) >= 3:
+            res.extend(t for t in toks[dots[0] : dots[-1] + 1] if t != "." and t not in res)
+    return res
+
+
 def headers(page) -> list[str]:
     out = []
     d = page.get_text("dict")
@@ -134,7 +164,10 @@ def main(origen: str, salida: str) -> int:
         return 1
 
     fallos = 0
-    print(f"{'pág':>4} {'palabras ref/sal':>16} {'tokens ok':>9} {'estilos':>8} {'barras':>7} {'pie':>4}  headers")
+    print(
+        f"{'pág':>4} {'palabras ref/sal':>16} {'tokens ok':>9} {'estilos':>8} {'barras':>7} {'pie':>4} "
+        f"{'basura':>6}  headers"
+    )
     for i in range(ref.page_count):
         pr, ps = ref[i], rec[i]
         if abs(pr.rect.width - ps.rect.width) > 0.5 or abs(pr.rect.height - ps.rect.height) > 0.5:
@@ -147,6 +180,7 @@ def main(origen: str, salida: str) -> int:
         barras = barras_negras_cuerpo(ps)
         pie = filete_pie(ps)
         hdrs = headers(ps)
+        basura = basura_guias(ps)
 
         problemas = []
         if dif > MAX_DIF_PALABRAS:
@@ -157,11 +191,12 @@ def main(origen: str, salida: str) -> int:
             problemas.append(f"estilos {len(est)}")
         if len(barras) > MAX_BARRAS_CUERPO:
             problemas.append(f"barras {len(barras)} en {barras}")
+        if len(basura) > MAX_BASURA_GUIAS:
+            problemas.append(f"basura en guías {len(basura)}: {basura[:5]}")
         fallos += len(problemas)
         print(
-            f"{i + 1:>4} {len(tr):>7}/{len(ts):<7} {ok_tokens * 100:>8.0f}% {len(est):>8} {len(barras):>7} {pie:>4}  "
-            + " | ".join(hdrs)
-            + ("   FALLO: " + ", ".join(problemas) if problemas else "")
+            f"{i + 1:>4} {len(tr):>7}/{len(ts):<7} {ok_tokens * 100:>8.0f}% {len(est):>8} {len(barras):>7} {pie:>4} "
+            f"{len(basura):>6}  " + " | ".join(hdrs) + ("   FALLO: " + ", ".join(problemas) if problemas else "")
         )
 
     # consistencia de headers: voto por mayoría separado por paridad (verso/recto)

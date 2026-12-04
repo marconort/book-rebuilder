@@ -67,6 +67,7 @@ class Line:
     italic: bool = False
     kind: str = "body"
     needs_refine: bool = False
+    leader: object | None = None  # leaders.LeaderRun: guía de puntos de índice (D14)
 
     @property
     def text(self) -> str:
