@@ -23,7 +23,7 @@ from .config import JobConfig
 from .docmodel import build_document_model
 from .figures import detect_figures
 from .fontmatch import FontSelector, WordSample, estimate_size_px, ink_metrics_for, samples_from_lines
-from .headers import MAX_SAMPLES, MIN_SAMPLES, apply_header_model
+from .headers import MAX_SAMPLES, MIN_SAMPLES, apply_header_model, build_header_model
 from .image_clean import clean_image
 from .layout import (
     _PAGE_NUMBER_RE,
@@ -222,7 +222,7 @@ def _sample_document_model(pool, src, infos, selected, cfg: JobConfig, engine, p
         if 1 <= p <= len(infos) and not infos[p - 1].has_digital_text and not infos[p - 1].is_blank
     ]
     if not candidates:
-        return None, font_samples
+        return None, font_samples, None
     if len(candidates) > MAX_SAMPLES:
         step = len(candidates) / MAX_SAMPLES
         sample = sorted({candidates[int(k * step)] for k in range(MAX_SAMPLES)})
@@ -256,10 +256,12 @@ def _sample_document_model(pool, src, infos, selected, cfg: JobConfig, engine, p
             font_samples.texts.extend(ln.text for ln in all_lines)
             font_samples.per_page.append((body_words, work.sy))
         header_text = ""
+        header_words: list[tuple[str, float]] = []
         for b in layout.blocks:
             for ln in b.lines:
                 if ln.kind in ("header", "page_number"):
                     header_text = ln.text
+                    header_words = [(w.text, w.conf) for w in ln.words]
                     break
             if header_text:
                 break
@@ -272,10 +274,20 @@ def _sample_document_model(pool, src, infos, selected, cfg: JobConfig, engine, p
                 max(ln.bbox[2] for ln in body_lines) / layout.img_w,
                 max(ln.bbox[3] for ln in body_lines) / layout.img_h,
             )
-        samples.append({"index": i, "header_text": header_text, "body_font_px": layout.body_font_px, "box": box})
+        samples.append(
+            {
+                "index": i,
+                "header_text": header_text,
+                "header_words": header_words,
+                "body_font_px": layout.body_font_px,
+                "box": box,
+            }
+        )
+    header = build_header_model([(s["index"], s["header_words"]) for s in samples if s["header_words"]])
     if len(samples) < MIN_SAMPLES:
-        return None, font_samples
-    return build_document_model(samples), font_samples
+        return None, font_samples, header
+    model = build_document_model(samples)
+    return model, font_samples, model.header
 
 
 def _document_body_size_pt(selector: FontSelector, font_samples: FontSamples) -> float | None:
@@ -505,8 +517,9 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
             pending: dict[int, tuple] = {}
             _check_cancel(cancel_event)
             _progress(progress_cb, "muestreo", 0, total, "Modelo del documento y elección de fuente")
-            doc_model, font_samples = _sample_document_model(pool, src, infos, selected, cfg, engine, pending)
-            header_model = doc_model.header if doc_model is not None else None
+            doc_model, font_samples, header_model = _sample_document_model(
+                pool, src, infos, selected, cfg, engine, pending
+            )
             _check_cancel(cancel_event, pool)
             selector.choose_document(font_samples.body, font_samples.titles, font_samples.texts)
             doc_size_pt = _document_body_size_pt(selector, font_samples)

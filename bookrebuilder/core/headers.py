@@ -1,32 +1,55 @@
-"""Plantillas de cabecera por paridad (PR #2, paso 4).
+"""Cabeceras (running heads) validadas y REPARADAS con plantillas del documento.
 
-Los running heads de un libro son predecibles y alternan por paridad (p. ej.
-pares "N La doctrina del shock", impares "Agradecimientos N"). Se hace una
-pasada barata de OCR sobre la franja superior (y < 12 %) de unas pocas páginas,
-se vota la plantilla mayoritaria por paridad (dígitos -> N) y se calcula el
-offset como mediana(número de cabecera - índice de página).
+Auditoría pruebas 14/15 (lo que fallaba con la versión por paridad):
+- p3 "12 La doctrina del sboct/sbocé" no se reparaba aunque p6/p8 leían bien
+  "shock": la plantilla solo servía para rechazar.
+- "Sumario 13" (preliminares) se rechazó contra la plantilla 'del doctrina la n
+  shock' de su paridad: la plantilla se infería de cabeceras rotas, con los
+  tokens ordenados alfabéticamente, y la paridad salía del ÍNDICE de página
+  (un extracto no contiguo la invierte: p4=13, p5=15).
+- La limpieza de basura dejó "Agradecimientos 1" (era 17): se perdió un dígito.
 
-En el bucle principal, una cabecera que no case con la plantilla mayoritaria de
-su paridad cae a imagen (región), salvo que la re-OCR la respalde; si la forma
-casa pero el número no, se reconstruye con la plantilla y el número esperado
-(índice + offset). Sin quórum, la cabecera dudosa cae a imagen.
+Modelo nuevo:
+- Las cabeceras de la muestra se AGRUPAN por sus letras (sin tildes, espacios
+  ni cifras; similitud >= ``CLUSTER_SIM``) y la posición del número. Cada grupo
+  es una sección ("N La doctrina del shock", "Agradecimientos N", "Sumario N").
+- Solo es plantilla un grupo CONFIRMADO: >= ``MIN_CONFIRM`` cabeceras.
+- Su lectura canónica se vota palabra a palabra (en orden de lectura): la
+  mayoría absoluta gana; sin mayoría, la lectura de mayor confianza OCR
+  ('shocé' 79 / 'shoct' 12 / 'shock' 90 -> 'shock').
+- Número esperado de una página: solo si sus vecinos muestreados con número
+  fiable son CONTIGUOS (p6=16 y p8=18 -> p7=17); nunca por paridad de índice.
+
+Al aplicar:
+- casa con una plantilla (exacta o cercana) -> se REPARA con la lectura
+  canónica y su número (el leído si es limpio, o el esperado);
+- no casa con ninguna plantilla y está limpia -> se acepta tal cual ("Sumario
+  13" no se rechaza por no parecerse a otra sección);
+- no casa y está sucia -> se limpia si eso no pierde dígitos; si no, imagen y
+  REVISAR (criterio conservador).
+- Regla dura: un texto limpio con MENOS dígitos que el original no se acepta
+  (salvo que el número lo ponga la secuencia esperada).
 """
 
 from __future__ import annotations
 
+import difflib
 import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
-from statistics import median
 
 from .model import Block, Line, PageLayout, RawWord
 
 MIN_SAMPLES = 4
-QUORUM_MIN_VOTES = 2
-QUORUM_FRAC = 0.5
 MAX_SAMPLES = 8
+MIN_CONFIRM = 2
+CLUSTER_SIM = 0.75
+MIN_WORD_CONF = 60.0
+NUMBER_MIN_CONF = 80.0
+PLAUSIBLE_MIN_CONF = 30.0
 _TITLE_RATIO = 1.35
+_JUNK_CHARS = set("~=^°|\\/_")
 
 
 def sin_tildes(s: str) -> str:
@@ -36,37 +59,8 @@ def sin_tildes(s: str) -> str:
 
 
 def plantilla(text: str) -> str:
-    """Plantilla de una cabecera: sin tildes, minúsculas y dígitos -> N."""
-    return sin_tildes(re.sub(r"\d+", "N", text.strip()))
-
-
-def _tokens(text: str) -> list[str]:
-    """Tokens de palabra reales: [^\\W_]+ descarta puntuación y guiones bajos
-    sueltos ('~—_—' de un OCR malo no mete token '_')."""
-    return re.findall(r"[^\W_]+", sin_tildes(text))
-
-
-def _shape(text: str) -> str:
-    """Forma de la cabecera por tokens ORDENADOS (insensible al orden de lectura
-    del OCR): cada token que sea solo dígitos pasa a n y se ignora la puntuación
-    pegada ('Agradecimientos 1/' -> 'agradecimientos n')."""
-    return " ".join(sorted("n" if tok.isdigit() else tok for tok in _tokens(text)))
-
-
-_JUNK_CHARS = set("~=^°|\\/_")
-
-
-def _clean_text(text: str) -> str:
-    """Limpia la basura del OCR en cabeceras ('~=', '_' suelto, '1/') conservando
-    los tokens con caracteres alfanuméricos y la puntuación normal ('—')."""
-    cleaned = "".join(ch for ch in text if ch not in _JUNK_CHARS)
-    return " ".join(cleaned.split())
-
-
-def _fix_number_text(text: str, expected: int) -> str:
-    """Sustituye el token con dígitos por el número esperado, conservando el resto
-    del texto original ('Agradecimientos 1/' -> 'Agradecimientos 17')."""
-    return " ".join(str(expected) if re.search(r"\d", tok) else tok for tok in text.split())
+    """Plantilla legible de una cabecera: sin tildes, minúsculas y dígitos -> N."""
+    return sin_tildes(re.sub(r"\d+", "N", " ".join(text.split())))
 
 
 def first_number(text: str) -> str:
@@ -74,73 +68,179 @@ def first_number(text: str) -> str:
     return m.group(0) if m else ""
 
 
+def _letters(text: str) -> str:
+    """Clave de agrupación: solo letras, sin tildes ni espacios ('22 Ladoctrina
+    del shock' y '16 La doctrina del shock' dan la misma clave)."""
+    return re.sub(r"[^a-zñ]", "", sin_tildes(text))
+
+
+def _num_pos(text: str) -> str:
+    toks = text.split()
+    if not toks or not any(ch.isdigit() for ch in text):
+        return "none"
+    if any(ch.isdigit() for ch in toks[0]):
+        return "pre"
+    if any(ch.isdigit() for ch in toks[-1]):
+        return "post"
+    return "mid"
+
+
+def _clean_text(text: str) -> str:
+    """Quita basura del OCR ('~=', '_' suelto) y espacios dobles."""
+    cleaned = "".join(ch for ch in text if ch not in _JUNK_CHARS)
+    return " ".join(cleaned.split())
+
+
+def _digits(text: str) -> int:
+    return sum(ch.isdigit() for ch in text)
+
+
+def _is_number_token(tok: str) -> bool:
+    return bool(re.fullmatch(r"\d+", tok))
+
+
+@dataclass
+class Template:
+    """Plantilla de una sección de cabeceras confirmada por repetición."""
+
+    tokens: list[str]  # lectura canónica; '{n}' marca el número
+    letters: str
+    num_pos: str
+    count: int
+
+    def render(self, number: str | None) -> str | None:
+        if "{n}" in self.tokens and not number:
+            return None
+        return " ".join(number if t == "{n}" else t for t in self.tokens)
+
+    @property
+    def shape(self) -> str:
+        return plantilla(" ".join("0" if t == "{n}" else t for t in self.tokens))
+
+
 @dataclass
 class HeaderModel:
-    """Plantillas de cabecera por paridad (índice % 2) + offset de numeración.
+    """Plantillas confirmadas + números fiables de cabecera por índice de página."""
 
-    ``templates`` guarda la FORMA (tokens ordenados, dígitos->n) para comparar;
-    ``raw`` guarda el texto crudo más votado (en orden de lectura) para
-    reconstruir cabeceras limpias (quita la basura del OCR como '~=')."""
+    sections: list[Template] = field(default_factory=list)
+    numbers: dict[int, int] = field(default_factory=dict)
 
-    templates: dict[int, str] = field(default_factory=dict)
-    raw: dict[int, str] = field(default_factory=dict)
-    offsets: dict[int, int] = field(default_factory=dict)
-    votes: dict[int, int] = field(default_factory=dict)
+    @property
+    def templates(self) -> dict[int, str]:
+        """Compatibilidad: plantillas legibles numeradas."""
+        return {k: t.shape for k, t in enumerate(self.sections)}
 
     def expected_number(self, index: int) -> int | None:
-        off = self.offsets.get(index % 2)
-        return None if off is None else index + off
+        """Número esperado por la secuencia: los vecinos muestreados más próximos
+        a ambos lados (sin contar la propia página) deben ser contiguos."""
+        prev = [i for i in self.numbers if i < index]
+        nxt = [i for i in self.numbers if i > index]
+        if not prev or not nxt:
+            return None
+        a, b = max(prev), min(nxt)
+        if self.numbers[b] - self.numbers[a] != b - a:
+            return None
+        return self.numbers[a] + (index - a)
 
-    def shape_matches(self, index: int, text: str) -> bool:
-        tmpl = self.templates.get(index % 2)
-        return tmpl is not None and _shape(text) == tmpl
+    def plausible(self, index: int, number: int) -> bool:
+        """¿Cabe ``number`` en la página ``index`` dados los números fiables de
+        las páginas muestreadas más próximas? (como mínimo una página más que el
+        anterior y una menos que el siguiente; los extractos pueden saltar páginas)."""
+        prev = [i for i in self.numbers if i < index]
+        nxt = [i for i in self.numbers if i > index]
+        if not prev and not nxt:
+            return False
+        if prev:
+            a = max(prev)
+            if number < self.numbers[a] + (index - a):
+                return False
+        if nxt:
+            b = min(nxt)
+            if number > self.numbers[b] - (b - index):
+                return False
+        return True
 
-    def number_matches(self, index: int, text: str) -> bool:
-        exp = self.expected_number(index)
-        return exp is not None and first_number(text) == str(exp)
-
-    def check(self, index: int, text: str) -> str:
-        """'ok' si casa con la plantilla (forma y, si la hay, número); 'fix_number'
-        si la forma casa pero el número no; 'mismatch' si no casa con la plantilla."""
-        tmpl = self.templates.get(index % 2)
-        if tmpl is None:
-            return "no_quorum"
-        if not self.shape_matches(index, text):
-            return "mismatch"
-        if "n" in tmpl and not self.number_matches(index, text):
-            return "fix_number"
-        return "ok"
+    def match(self, text: str) -> Template | None:
+        letters = _letters(text)
+        if not letters:
+            return None
+        pos = _num_pos(text)
+        best, best_r = None, 0.0
+        for t in self.sections:
+            r = difflib.SequenceMatcher(a=letters, b=t.letters, autojunk=False).ratio()
+            if (pos == t.num_pos or r >= 0.9) and r >= CLUSTER_SIM and r > best_r:
+                best, best_r = t, r
+        return best
 
 
-def build_header_model(samples: list[tuple[int, str]]) -> HeaderModel | None:
-    """Construye el modelo a partir de muestras (índice de página, texto de cabecera).
+def _canonical_tokens(members: list[list[tuple[str, float]]]) -> list[str] | None:
+    lengths = Counter(len(m) for m in members)
+    n, _ = lengths.most_common(1)[0]
+    rows = [m for m in members if len(m) == n]
+    out = []
+    for k in range(n):
+        col = [row[k] for row in rows]
+        if all(_is_number_token(t) for t, _ in col) or sum(_is_number_token(t) for t, _ in col) > len(col) / 2:
+            out.append("{n}")
+            continue
+        texts = Counter(t for t, _ in col)
+        top, votes = texts.most_common(1)[0]
+        if votes > len(col) / 2:
+            out.append(top)
+        else:
+            out.append(max(col, key=lambda tc: tc[1])[0])
+    return out
 
-    Voto por mayoría SEPARADO por paridad: la plantilla gana si tiene al menos
-    ``QUORUM_MIN_VOTES`` votos y al menos ``QUORUM_FRAC`` de las muestras de su
-    paridad. Devuelve None si no hay ``MIN_SAMPLES`` muestras en total.
-    """
-    samples = [(i, t) for i, t in samples if t.strip()]
-    if len(samples) < MIN_SAMPLES:
+
+def build_header_model(samples) -> HeaderModel | None:
+    """Modelo a partir de muestras ``(índice, texto)`` o ``(índice, [(palabra,
+    conf), ...])``. None si no hay al menos ``MIN_CONFIRM`` cabeceras."""
+    norm: list[tuple[int, list[tuple[str, float]]]] = []
+    for idx, hdr in samples:
+        if isinstance(hdr, str):
+            words = [(t, 100.0) for t in _clean_text(hdr).split()]
+        else:
+            words = [(_clean_text(t), float(c)) for t, c in hdr if _clean_text(t)]
+        if words:
+            norm.append((idx, words))
+    if len(norm) < MIN_CONFIRM:
         return None
     model = HeaderModel()
-    by_parity: dict[int, list[tuple[int, str]]] = {0: [], 1: []}
-    for idx, txt in samples:
-        by_parity[idx % 2].append((idx, txt))
-    for parity, items in by_parity.items():
-        if not items:
+    clusters: list[dict] = []
+    for idx, words in norm:
+        text = " ".join(t for t, _ in words)
+        letters, pos = _letters(text), _num_pos(text)
+        if not letters:
             continue
-        counts = Counter(_shape(txt) for _, txt in items)
-        tmpl, votes = counts.most_common(1)[0]
-        if votes < QUORUM_MIN_VOTES or votes <= QUORUM_FRAC * len(items):
+        home = None
+        for c in clusters:
+            r = difflib.SequenceMatcher(a=letters, b=c["letters"], autojunk=False).ratio()
+            if r >= CLUSTER_SIM and (pos == c["pos"] or r >= 0.9):
+                home = c
+                break
+        if home is None:
+            home = {"letters": letters, "pos": pos, "members": []}
+            clusters.append(home)
+        home["members"].append(words)
+        for t, c in words:
+            if _is_number_token(t) and c >= NUMBER_MIN_CONF:
+                model.numbers[idx] = int(t)
+                break
+    for c in clusters:
+        if len(c["members"]) < MIN_CONFIRM:
             continue
-        model.templates[parity] = tmpl
-        model.votes[parity] = votes
-        raw_counts = Counter(" ".join(txt.split()) for _, txt in items if _shape(txt) == tmpl)
-        if raw_counts:
-            model.raw[parity] = raw_counts.most_common(1)[0][0]
-        offs = [int(first_number(txt)) - idx for idx, txt in items if first_number(txt)]
-        if offs:
-            model.offsets[parity] = int(median(offs))
+        tokens = _canonical_tokens(c["members"])
+        if not tokens:
+            continue
+        canon = " ".join(tokens)
+        model.sections.append(
+            Template(
+                tokens=tokens,
+                letters=_letters(canon),
+                num_pos=_num_pos(canon.replace("{n}", "0")),
+                count=len(c["members"]),
+            )
+        )
     return model
 
 
@@ -152,74 +252,109 @@ def _replace_words(line: Line, text: str) -> None:
     line.needs_refine = False
 
 
-def apply_header_model(layout: PageLayout, index: int, model: HeaderModel | None, fallback_regions: list) -> list[str]:
-    """Valida las cabeceras/números de página de una página contra el modelo.
+def _line_number(line: Line, index: int = 0, model: HeaderModel | None = None) -> str | None:
+    """Número de la cabecera leído por el OCR si es fiable: token solo de cifras
+    (sin basura pegada) con confianza alta, o con confianza media si cae en el
+    intervalo que permiten las páginas vecinas; None si no hay o está sucio."""
+    for w in line.words:
+        if not _is_number_token(w.text.strip()):
+            continue
+        t = w.text.strip()
+        if w.conf >= NUMBER_MIN_CONF:
+            return t
+        if model is not None and w.conf >= PLAUSIBLE_MIN_CONF and model.plausible(index, int(t)):
+            return t
+        return None
+    return None
 
-    - page_number con número != índice+offset -> se corrige al número esperado.
-    - header cuya forma no casa con la plantilla de su paridad -> región a imagen.
-    - header cuya forma casa pero el número no -> se reconstruye con la plantilla.
-    - líneas de tamaño de título dentro de la zona de cabecera no se tocan.
-    Devuelve notas para el informe.
-    """
+
+def _is_clean(line: Line) -> bool:
+    return all(w.conf >= MIN_WORD_CONF for w in line.words) and not any(ch in _JUNK_CHARS for ch in line.text)
+
+
+def apply_header_model(layout: PageLayout, index: int, model: HeaderModel | None, fallback_regions: list) -> list[str]:
+    """Valida, repara o conserva como imagen las cabeceras y folios de una página.
+    Devuelve notas para el informe."""
     notes: list[str] = []
-    if model is None or not model.templates:
-        return _sanitize_header_lines(layout, notes)
     body = layout.body_font_px
     for block in layout.blocks:
         for line in block.lines:
             if line.kind == "page_number":
-                exp = model.expected_number(index)
-                if exp is None:
-                    _sanitize_header_lines(_single_block_layout(line), notes)
-                    continue
-                if first_number(line.text) != str(exp):
-                    _replace_words(line, str(exp))
-                    notes.append(f"número de página corregido a {exp} (índice + offset)")
+                _fix_page_number(line, index, model, notes)
+                continue
+            if line.kind == "footer":
+                _clean_footer(line, notes)
                 continue
             if line.kind != "header":
                 continue
-            if body > 0 and line.font_px > body * _TITLE_RATIO:
+            if line.kind == "header" and body > 0 and line.font_px > body * _TITLE_RATIO:
                 continue
-            verdict = model.check(index, line.text)
-            if verdict == "no_quorum":
-                _sanitize_header_lines(_single_block_layout(line), notes)
-            elif verdict == "mismatch":
-                if line.bbox not in fallback_regions:
-                    fallback_regions.append(line.bbox)
-                notes.append(
-                    f"REVISAR: cabecera {line.text!r} no casa con la plantilla de su paridad "
-                    f"({model.templates.get(index % 2)!r}); región conservada como imagen"
-                )
-            elif verdict in ("ok", "fix_number"):
-                exp = model.expected_number(index)
-                tmpl = model.templates.get(index % 2, "")
-                base = model.raw.get(index % 2) or line.text
-                cleaned = _clean_text(base)
-                if exp is not None and "n" in tmpl:
-                    cleaned = _fix_number_text(cleaned, exp)
-                if cleaned and cleaned != line.text:
-                    _replace_words(line, cleaned)
-                    notes.append(f"cabecera normalizada con la plantilla de su paridad: {cleaned!r}")
+            _fix_header(line, index, model, fallback_regions, notes)
     return notes
+
+
+def _fix_page_number(line: Line, index: int, model: HeaderModel | None, notes: list[str]) -> None:
+    exp = model.expected_number(index) if model is not None else None
+    if exp is not None and first_number(line.text) != str(exp):
+        _replace_words(line, str(exp))
+        notes.append(f"número de página corregido a {exp} (secuencia de las páginas vecinas)")
+        return
+    digits = "".join(ch for ch in _clean_text(line.text) if ch.isdigit())
+    if digits and digits != line.text and len(digits) >= _digits(line.text):
+        _replace_words(line, digits)
+        notes.append(f"número de página limpiado de basura OCR: {digits!r}")
+
+
+def _fix_header(line: Line, index: int, model: HeaderModel | None, fallback_regions: list, notes: list[str]) -> None:
+    original = line.text
+    exp = model.expected_number(index) if model is not None else None
+    read = _line_number(line, index, model)
+    number = str(exp) if exp is not None else read
+    tmpl = model.match(original) if model is not None else None
+    if tmpl is not None:
+        fixed = tmpl.render(number)
+        if fixed is None:
+            # la sección lleva número y no hay ninguno fiable: no se inventa
+            _to_image(line, fallback_regions, notes, f"cabecera {original!r} sin número legible")
+            return
+        if fixed != original:
+            _replace_words(line, fixed)
+            notes.append(f"cabecera reparada con la plantilla de su sección: {original!r} -> {fixed!r}")
+        return
+    cleaned = _clean_text(original)
+    if exp is not None and _digits(cleaned) and first_number(cleaned) != str(exp):
+        cleaned = re.sub(r"\d+", str(exp), cleaned, count=1)
+    if _is_clean(line) and cleaned == " ".join(original.split()):
+        if cleaned != original:
+            _replace_words(line, cleaned)  # solo espacios dobles
+        return
+    # un número con basura pegada ('1/', '1/3') puede esconder un dígito mal
+    # leído (el '7' de 17): sin secuencia que lo respalde, no se adivina
+    dirty_number = any(any(ch.isdigit() for ch in t) and any(ch in _JUNK_CHARS for ch in t) for t in original.split())
+    if exp is None and (_digits(cleaned) < _digits(original) or dirty_number):
+        _to_image(line, fallback_regions, notes, f"la limpieza de {original!r} podría perder dígitos")
+        return
+    if all(w.conf >= MIN_WORD_CONF for w in line.words if any(ch.isalpha() for ch in w.text)) and cleaned:
+        if cleaned != original:
+            _replace_words(line, cleaned)
+            notes.append(f"cabecera limpiada de basura OCR: {cleaned!r}")
+        return
+    _to_image(line, fallback_regions, notes, f"cabecera {original!r} dudosa y sin plantilla que la respalde")
+
+
+def _clean_footer(line: Line, notes: list[str]) -> None:
+    """Pies: solo se limpia la basura, y nunca a costa de dígitos."""
+    cleaned = _clean_text(line.text)
+    if cleaned and cleaned != line.text and _digits(cleaned) >= _digits(line.text):
+        _replace_words(line, cleaned)
+        notes.append(f"pie limpiado de basura OCR: {cleaned!r}")
+
+
+def _to_image(line: Line, fallback_regions: list, notes: list[str], why: str) -> None:
+    if line.bbox not in fallback_regions:
+        fallback_regions.append(line.bbox)
+    notes.append(f"REVISAR: {why}; región conservada como imagen")
 
 
 def _single_block_layout(line: Line) -> PageLayout:
     return PageLayout(blocks=[Block(lines=[line], bbox=line.bbox)], img_w=1, img_h=1, body_font_px=0.0)
-
-
-def _sanitize_header_lines(layout: PageLayout, notes: list[str]) -> list[str]:
-    """Sin plantilla disponible (pocas páginas muestreadas), al menos se limpia
-    la basura del OCR ('~=', '_' suelto) de cabeceras, pies y números de página."""
-    for block in layout.blocks:
-        for line in block.lines:
-            if line.kind not in ("header", "footer", "page_number"):
-                continue
-            cleaned = _clean_text(line.text)
-            if line.kind == "page_number":
-                digits = "".join(ch for ch in cleaned if ch.isdigit())
-                if digits:
-                    cleaned = digits
-            if cleaned and cleaned != line.text:
-                _replace_words(line, cleaned)
-                notes.append(f"cabecera limpiada de basura OCR: {cleaned!r}")
-    return notes

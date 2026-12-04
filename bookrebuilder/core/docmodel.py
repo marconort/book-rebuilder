@@ -47,7 +47,9 @@ class DocumentModel:
 def build_document_model(samples: list[dict]) -> DocumentModel:
     """Construye el modelo a partir de muestras: dicts con ``index``,
     ``header_text``, ``body_font_px`` y ``box`` (fracciones de página)."""
-    header = build_header_model([(s["index"], s["header_text"]) for s in samples if s.get("header_text")])
+    header = build_header_model(
+        [(s["index"], s.get("header_words") or s["header_text"]) for s in samples if s.get("header_text")]
+    )
     fonts = [s["body_font_px"] for s in samples if s.get("body_font_px", 0.0) > 0]
     body = float(median(fonts)) if fonts else 0.0
     boxes = [s["box"] for s in samples if s.get("box")]

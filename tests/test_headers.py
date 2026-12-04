@@ -1,172 +1,135 @@
-"""Tests del modelo de plantillas de cabecera por paridad (paso 4, PR #2).
+"""Cabeceras: plantillas por SECCIÓN confirmadas por repetición, que REPARAN.
 
-Libro de ejemplo: páginas pares (índice impar) "N La doctrina del shock",
-impares (índice par) "Agradecimientos N", con offset 15 (nº cabecera = índice + 15).
+Casos reales de la auditoría de las pruebas 14/15 (libro con sumario, extracto
+no contiguo: p3=12, p4=13, p6=16, p7=17, p8=18):
+- 'sboct' / 'sbocé' -> 'shock' por la plantilla sana de las otras páginas;
+- 'Sumario 13' (sección vista una sola vez) se ACEPTA, no se rechaza;
+- 'Agradecimientos' con el número convertido en basura -> 17 por la secuencia
+  de las páginas vecinas; nunca se acepta una limpieza que pierda dígitos;
+- '22 Ladoctrina del shock' (capa sin espacio) -> '22 La doctrina del shock';
+- dobles espacios fuera.
 """
 
 from __future__ import annotations
 
-from bookrebuilder.core.headers import (
-    apply_header_model,
-    build_header_model,
-    first_number,
-    plantilla,
-)
+from bookrebuilder.core.headers import apply_header_model, build_header_model, first_number, plantilla
 from bookrebuilder.core.model import Block, Line, PageLayout, RawWord
 
+# (índice, [(palabra, conf)]) tal como los leyó el OCR propio en la prueba 16
+OCR_SAMPLES = [
+    (2, [("12", 97), ("La", 93), ("doctrina", 30), ("del", 91), ("shocé", 79)]),
+    (3, [("Sumario", 94), ("13", 97)]),
+    (5, [("16", 92), ("La", 58), ("doctrina", 82), ("del", 92), ("shoct", 12)]),
+    (6, [("Agradecimientos", 96), ("...", 35), ("=-./", 16)]),
+    (7, [("18", 89), ("La", 50), ("doctrina", 89), ("del", 96), ("shock", 90)]),
+]
 
-def _samples(n: int = 8) -> list[tuple[int, str]]:
-    out = []
-    for i in range(n):
-        if i % 2 == 0:
-            out.append((i, f"Agradecimientos {i + 15}"))
-        else:
-            out.append((i, f"{i + 15} La doctrina del shock"))
-    return out
 
-
-def _word(text, x0=100, y0=50, bold=False):
-    return RawWord(text=text, x0=x0, y0=y0, x1=x0 + 60, y1=y0 + 18, conf=95.0, bold=bold)
+def _hdr(words, bbox=(100, 50, 700, 68), font_px=20.0) -> Line:
+    ws = [
+        RawWord(text=t, x0=100 + 80 * k, y0=50, x1=170 + 80 * k, y1=68, conf=float(c)) for k, (t, c) in enumerate(words)
+    ]
+    return Line(words=ws, bbox=bbox, font_px=font_px, kind="header")
 
 
 def _layout(lines: list[Line]) -> PageLayout:
-    blocks = [Block(lines=lines, bbox=(0, 0, 800, 900))]
-    return PageLayout(blocks=blocks, img_w=1000, img_h=1400, body_font_px=20.0)
+    return PageLayout(blocks=[Block(lines=lines, bbox=(0, 0, 800, 900))], img_w=1000, img_h=1400, body_font_px=20.0)
 
 
-def test_plantilla_normaliza_digitos_y_tildes():
-    assert plantilla("16 La doctrina del shock") == "n la doctrina del shock"
-    assert plantilla("Agradecimientos 17") == "agradecimientos n"
-    assert plantilla("Página 12 de 20") == "pagina n de n"
+def _apply(words, index, model):
+    line = _hdr(words)
+    fb: list = []
+    notes = apply_header_model(_layout([line]), index, model, fb)
+    return line.text, fb, notes
+
+
+def test_plantilla_y_first_number():
+    assert plantilla("16 La doctrina  del shock") == "n la doctrina del shock"
     assert first_number("Agradecimientos 17") == "17"
     assert first_number("sin numero") == ""
 
 
-def test_build_header_model_vota_por_paridad_y_calcula_offset():
-    model = build_header_model(_samples())
+def test_seccion_confirmada_con_lectura_canonica_por_voto_y_confianza():
+    model = build_header_model(OCR_SAMPLES)
     assert model is not None
-    assert model.templates[0] == "agradecimientos n"
-    assert model.templates[1] == "del doctrina la n shock", "la forma es de tokens ordenados"
-    assert model.offsets == {0: 15, 1: 15}
-    assert model.expected_number(2) == 17
-    assert model.expected_number(3) == 18
+    shapes = [t.shape for t in model.sections]
+    assert shapes == ["n la doctrina del shock"], "solo la sección vista >= 2 veces es plantilla, en orden de lectura"
 
 
-def test_build_header_model_sin_quorum():
-    assert build_header_model([(0, "A 1"), (1, "B 2")]) is None, "menos de MIN_SAMPLES -> None"
-    model = build_header_model([(0, "A 1"), (2, "A 3"), (4, "B 5"), (6, "B 7"), (1, "C 2"), (3, "D 4")])
-    assert model is not None
-    assert model.templates == {}, "empate 2-2 o un solo voto por paridad no llega a quórum"
-    assert model.expected_number(0) is None
+def test_repara_sboct_y_sboce_con_la_plantilla():
+    model = build_header_model(OCR_SAMPLES)
+    for broken in ("shocé", "sboct", "sbocé"):
+        text, fb, notes = _apply([("12", 97), ("La", 93), ("doctrina", 80), ("del", 91), (broken, 40)], 2, model)
+        assert text == "12 La doctrina del shock", broken
+        assert fb == []
+        assert any("reparada" in n for n in notes)
 
 
-def test_check_veredictos():
-    model = build_header_model(_samples())
-    assert model.check(2, "Agradecimientos 17") == "ok"
-    assert model.check(2, "Agradecimientos 1/") == "fix_number"
-    assert model.check(2, "Agradecimientos") == "mismatch"
-    assert model.check(2, "Otra cosa 17") == "mismatch"
-    assert model.check(3, "18 La doctrina del shock") == "ok"
+def test_sumario_13_se_acepta():
+    model = build_header_model(OCR_SAMPLES)
+    text, fb, notes = _apply([("Sumario", 94), ("13", 97)], 3, model)
+    assert text == "Sumario 13"
+    assert fb == [] and not any("REVISAR" in n for n in notes)
 
 
-def test_apply_header_model_mismatch_a_imagen():
-    model = build_header_model(_samples())
-    hdr = Line(words=[_word("Otra cosa 17")], bbox=(100, 50, 700, 68), font_px=20.0, kind="header")
-    layout = _layout([hdr])
-    fb: list = []
-    notes = apply_header_model(layout, 2, model, fb)
-    assert fb == [hdr.bbox]
+def test_numero_basura_se_completa_con_la_secuencia_sin_perder_digitos():
+    model = build_header_model(OCR_SAMPLES)
+    assert model.expected_number(6) == 17  # vecinos p6=16 (índice 5) y p8=18 (índice 7) contiguos
+    text, fb, _ = _apply([("Agradecimientos", 96), ("1/", 40)], 6, model)
+    assert text == "Agradecimientos 17"
+    assert fb == []
+
+
+def test_limpieza_que_pierde_digitos_no_se_acepta():
+    model = build_header_model(OCR_SAMPLES)
+    assert model.expected_number(3) is None  # 12 y 16 no son contiguos para los índices 2 y 5
+    text, fb, notes = _apply([("Prefacio", 95), ("1/3", 30)], 3, model)
+    assert "1" in text and "3" in text, "nunca '1': el texto no pierde dígitos"
+    assert fb, "sin número fiable ni secuencia, la cabecera dudosa va a imagen"
     assert any("REVISAR" in n for n in notes)
-    assert hdr.words[0].text == "Otra cosa 17", "el texto no se toca; la región cae a imagen"
 
 
-def test_apply_header_model_fix_number_conserva_texto():
-    model = build_header_model(_samples())
-    hdr = Line(words=[_word("Agradecimientos 1/")], bbox=(100, 50, 700, 68), font_px=20.0, kind="header", bold=True)
-    layout = _layout([hdr])
+def test_capa_sin_espacio_se_repara_y_dobles_espacios_fuera():
+    layer = [
+        (i, [(t, 100.0) for t in txt.split()])
+        for i, txt in [
+            (1, "16 La doctrina del shock"),
+            (2, "Agradecimientos 17"),
+            (3, "18 La doctrina del shock"),
+            (4, "Agradecimientos 19"),
+            (7, "22 Ladoctrina del shock"),
+        ]
+    ]
+    model = build_header_model(layer)
+    text, fb, _ = _apply([("22", 100), ("Ladoctrina", 100), ("del", 100), ("shock", 100)], 7, model)
+    assert text == "22 La doctrina del shock" and fb == []
+    text, _, _ = _apply([("20", 100), ("La", 100), ("doctrina", 100), ("del ", 100), ("shock", 100)], 5, model)
+    assert text == "20 La doctrina del shock"
+    assert "  " not in text
+
+
+def test_seccion_de_una_sola_cabecera_rota_no_es_plantilla():
+    model = build_header_model([(0, "Sumario 3"), (2, "del doctrina la 5 shock")])
+    assert model is not None and model.sections == []
+
+
+def test_titulos_grandes_no_se_tocan():
+    model = build_header_model(OCR_SAMPLES)
+    title = _hdr([("AGRADECIMIENTOS", 96)], bbox=(100, 50, 700, 90), font_px=40.0)
     fb: list = []
-    notes = apply_header_model(layout, 2, model, fb)
-    assert fb == []
-    assert hdr.words[0].text == "Agradecimientos 17"
-    assert hdr.words[0].bold is True
-    assert hdr.needs_refine is False
-    assert any("corregido" in n or "plantilla" in n for n in notes)
+    assert apply_header_model(_layout([title]), 6, model, fb) == []
+    assert title.text == "AGRADECIMIENTOS" and fb == []
 
 
-def test_apply_header_model_page_number_corregido():
-    model = build_header_model(_samples())
-    pn = Line(words=[_word("..")], bbox=(400, 1300, 460, 1320), font_px=18.0, kind="page_number")
-    layout = _layout([pn])
-    apply_header_model(layout, 2, model, [])
-    assert pn.words[0].text == "17"
+def test_sin_modelo_cabecera_limpia_se_conserva_y_sucia_se_limpia_sin_perder_digitos():
+    text, fb, _ = _apply([("Sumario", 94), ("13", 97)], 3, None)
+    assert text == "Sumario 13" and fb == []
+    text, fb, _ = _apply([("_", 50), ("21", 95)], 2, None)
+    assert text == "21" and fb == []
 
 
-def test_apply_header_model_no_toca_titulos_grandes():
-    model = build_header_model(_samples())
-    title = Line(words=[_word("AGRADECIMIENTOS")], bbox=(100, 50, 700, 90), font_px=40.0, kind="header", bold=True)
-    layout = _layout([title])
-    fb: list = []
-    notes = apply_header_model(layout, 2, model, fb)
-    assert fb == [] and notes == []
-    assert title.words[0].text == "AGRADECIMIENTOS"
-
-
-def test_apply_header_model_ok_no_hace_nada():
-    model = build_header_model(_samples())
-    hdr = Line(words=[_word("Agradecimientos 17")], bbox=(100, 50, 700, 68), font_px=20.0, kind="header")
-    layout = _layout([hdr])
-    fb: list = []
-    assert apply_header_model(layout, 2, model, fb) == []
-    assert fb == []
-    assert hdr.words[0].text == "Agradecimientos 17"
-
-
-def test_apply_header_model_none_es_noop():
-    hdr = Line(words=[_word("lo que sea")], bbox=(100, 50, 700, 68), font_px=20.0, kind="header")
-    fb: list = []
-    assert apply_header_model(_layout([hdr]), 2, None, fb) == []
-    assert fb == []
-
-
-def test_shape_ignora_basura_del_ocr():
-    from bookrebuilder.core.headers import _shape
-
-    assert _shape("16 ~—_— La doctrina del shock") == _shape("18 La doctrina del shock")
-    assert _shape("Agradecimientos 1/") == _shape("Agradecimientos 17")
-
-
-def test_apply_header_model_limpia_basura_y_numero_en_ok():
-    model = build_header_model(_samples())
-    hdr = Line(words=[_word("20 ~=La doctrina del shock")], bbox=(100, 50, 700, 68), font_px=20.0, kind="header")
-    layout = _layout([hdr])
-    fb: list = []
-    notes = apply_header_model(layout, 3, model, fb)  # índice 3 -> nº esperado 18
-    assert fb == [], "la forma casa con la plantilla: no debe caer a imagen"
-    assert hdr.words[0].text == "18 La doctrina del shock"
-    assert any("plantilla" in n for n in notes)
-
-
-def test_sanitize_sin_modelo_limpia_basura():
-    hdr = Line(words=[_word("_ 21")], bbox=(500, 50, 700, 68), font_px=20.0, kind="header")
-    layout = _layout([hdr])
-    fb: list = []
-    notes = apply_header_model(layout, 2, None, fb)
-    assert fb == []
-    assert hdr.words[0].text == "21"
-    assert any("limpiada" in n for n in notes)
-
-
-def test_sanitize_no_quorum_por_paridad():
-    model = build_header_model(_samples())  # solo paridad con quórum según muestras
-    assert model is not None
-    hdr = Line(words=[_word("~= VUE D'ENSEMBLE _ 21")], bbox=(100, 50, 700, 68), font_px=20.0, kind="header")
-    layout = _layout([hdr])
-    fb: list = []
-    apply_header_model(layout, 0, model, fb)  # paridad 0 sí tiene plantilla en _samples
-    # fuerza no_quorum con paridad sin plantilla
-    hdr2 = Line(words=[_word("~= OTRO _ 99")], bbox=(100, 50, 700, 68), font_px=20.0, kind="header")
-    layout2 = _layout([hdr2])
-    notes = apply_header_model(layout2, 1, model, fb) if 1 not in model.templates else []
-    if 1 not in model.templates:
-        assert hdr2.words[0].text == "OTRO 99"
-        assert any("limpiada" in n for n in notes)
+def test_folio_corregido_por_secuencia():
+    model = build_header_model(OCR_SAMPLES)
+    pn = Line(words=[RawWord("..", 400, 1300, 460, 1320, 30.0)], bbox=(400, 1300, 460, 1320), kind="page_number")
+    apply_header_model(_layout([pn]), 6, model, [])
+    assert pn.text == "17"
