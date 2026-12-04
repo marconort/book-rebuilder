@@ -1,4 +1,162 @@
-# DECISIONES.md — sesión v0.2.0
+# DECISIONES.md
+
+- **Iteración pruebas 16/17** (índice D14, cabeceras, cursiva, capa): primera sección.
+- **Sesión v0.2.0** (fuente por métrica, GUI, subset): más abajo.
+
+---
+
+# Iteración pruebas 16/17 — auditoría de las pruebas 14 y 15
+
+Base: zip de `vibe/bookrebuilder-fase2-fe9118` con 127a461 (portadas D15) y
+c42d2d0 (drag&drop GUI); sin `.git`, así que se creó un repositorio local con
+esa base y se hizo **un commit por fix con su test** (12 commits, ver
+`git log`). Suite: 121 → **136 pasan**, 1 omitido (ocrmypdf); `ruff check` y
+`ruff format --check` limpios en cada commit.
+
+## Resultado medido (`tests/verificar_salida.py`)
+
+| | basura en guías p2/p3/p4 | recortes p3 | cabecera p3 | p4 | p7 | fuente (capa) |
+|---|---|---|---|---|---|---|
+| prueba 14 (OCR propio) | 7 / 1 / 0 | 10 | `sboct` | Sumario 13 | `Agradecimientos 1` | — |
+| prueba 15 (capa) | 4 / 4 / 1 | 1 | `sbocé` | **rechazada** | 17 | 2 palabras, sin elegir |
+| **prueba 16** (OCR propio) | **0 / 0 / 0** | 0 de líneas* | **shock** | Sumario 13 | **17** | — |
+| **prueba 17** (capa) | **0 / 0 / 0** | 0 de líneas* | **shock** | **Sumario 13** | 17 | **1.370 palabras**, puntuación en el informe |
+| **extracto -l spa** | — | — | — | — | — | **2.213 palabras**; `verificar_salida` **sin fallos** |
+
+\* Solo hay recortes de **palabra** (números de entrada o palabras que el OCR
+no puede leer, conservados como imagen en su sitio); ninguna línea parcheada.
+
+Lo que `verificar_salida` sigue marcando en 16/17, y por qué:
+- **p1**: la portada se conserva como imagen por diseño (D15); contra una
+  capa de texto siempre "falta" texto. Igual en 14/15.
+- **p2-p3, tokens 78-87 %**: OCR real de un escaneo de **86 dpi** ("Partazo",
+  "Estaco", "Ewcn") y palabras conservadas como imagen, que no cuentan como
+  texto. No es basura de guías (columna `basura` = 0).
+
+## 1. D14 — guías de puntos (`core/leaders.py`)
+
+**Causa medida.** La corrida de puntos no solo se lee como basura: desorienta
+a Tesseract en **toda la línea** (pierde "útiles", "dictadura" y números) y la
+capa ocrmypdf trae lo mismo. Limpiar el texto después no basta.
+
+**Decisión: detectar en la imagen, antes del OCR**, por una firma que no
+depende de lo que el OCR crea leer:
+- cadenas de ≥ 6 componentes pequeños, compactos, **aislados** (el pie de un
+  "1" no cuenta), en fila, **equiespaciados** (CV del paso ≤ 15 %) y con el
+  **hueco entre puntos vacío de glifos** (en un título siempre hay letras);
+- fusión de fragmentos (a 86 dpi se pierden puntos) y extensión con el mismo
+  paso; número a la derecha (sin límite de distancia: puntos finales tenues).
+- Se borran **solo componentes del tamaño de un punto** (un borrado en
+  rectángulo se llevó "tsunami»" en una iteración intermedia; corregido y
+  cubierto por test) en la imagen de OCR y en la máscara de figuras
+  (ilustraciones espurias 16 → 0-8 según página/modo).
+- Página con guías y capa ocrmypdf: **se ignora la capa** y se re-OCRea sin
+  guías (la capa trae la misma basura). Nota en el informe con el motivo.
+- La guía se asocia a su renglón reuniendo título y número aunque el OCR los
+  partiera; en página de índice "15. Un Estado…" no es una nota al pie.
+- Número validado: limpio y con nº de dígitos acorde a su ancho ("5717" en la
+  caja de "577" no pasa) → si no, re-OCR 4x → si no, imagen + REVISAR.
+- Dibujo: título en su x, **puntos `.` reales** en las posiciones medidas
+  prolongados con el mismo paso, número **anclado a su borde derecho**; nunca
+  se re-justifica. La extracción da `título . . . N`.
+- Métrica nueva en `verificar_salida.py`: `basura`, umbral 0.
+
+## 2. Palabras que se perdían en silencio (`core/unclaimed.py`)
+
+Hallazgo al revisar p2: `build_layout` descartaba sin rastro las palabras con
+confianza < 5 ("Estados", "Productions.", "directora": conf. 0) pese a que su
+docstring dice "nunca se pierden silenciosamente", y el OCR ni ve los números
+de entrada "1."-"5." a 86 dpi. Ahora se conservan como **imagen en su sitio**:
+(A) palabras devueltas por el OCR bajo el suelo; (B) tinta sin palabra **solo
+en los extremos de la línea** (dentro, la tinta suelta es un trozo de letra:
+"H" de Halton, "K" de Kate — falsos positivos medidos y excluidos). Una línea
+con una palabra recortada ya no desaparece entera (`_in_fallback` por
+palabras) y el texto vecino **respeta el hueco** (sin re-justificar).
+
+En páginas de índice además: números de entrada sucios ("7." → ".", "15." →
+"1NA .") se re-OCRean en la columna de números o van a imagen, y las palabras
+de confianza baja ("15100231" por "tsunami»", conf. 12) van a imagen: "corrida
+no limpia → imagen". Fuera del índice las palabras de confianza baja siguen
+como texto (cambiarlo en todo el libro dispararía recortes en el cuerpo).
+
+## 3. Anti-parcheo
+
+≥ 25 % del área de texto en regiones de fallback, o ≥ 10 regiones que además
+pesen ≥ 15 %, → página como imagen completa con REVISAR. Un recorte de línea
+pesa 3-5 % del texto y uno de palabra 1-2 %: diez líneas son mosaico, una
+docena de números de entrada no (con solo el recuento, p2 del sumario caía
+entera a imagen por 11 recortes diminutos).
+
+## 4. Cabeceras (`core/headers.py`, reescrito)
+
+- Plantillas **por sección** (agrupación por letras sin tildes/espacios/cifras
+  + posición del número), **confirmadas** con ≥ 2 apariciones; lectura
+  canónica por voto palabra a palabra y, sin mayoría, la de mayor confianza
+  ('shocé' 79 / 'shoct' 12 / 'shock' 90 → 'shock'). Orden de lectura, no
+  tokens ordenados.
+- Número esperado solo por **vecinos contiguos** (16, 18 → 17); nunca por
+  paridad de índice (el extracto no es contiguo: p4=13, p5=15).
+- Casa con plantilla → **reparada**; limpia sin plantilla → **aceptada**
+  ("Sumario 13"); sucia → limpieza que **no pierde dígitos** (un número con
+  basura pegada como "1/" no se adivina) o imagen + REVISAR.
+- Capa sin espacio "22 Ladoctrina del shock" → reparada.
+
+## 5. Tramos de estilo (dobles espacios y solapes)
+
+Un tramo de estilo sigue al anterior a un espacio si en su x original
+solaparía (versalitas "LOST IN TRANSITION") o dejaría > 1,6 espacios (la
+cursiva "shock" de la cabecera se iba a otra línea en la extracción). Sin
+espacio literal al inicio del tramo. El "del  shock" del informe externo lo
+fabricaba también `verificar_salida.headers()` al unir tramos con " ":
+corregido en el verificador (ver §8).
+
+## 6. Cursiva: por qué "Nation" pasaba y "logo" no
+
+**Causa raíz:** `clean_image` entrega la imagen **invertida** (tinta clara) y
+el `binary` sale de `adaptiveThreshold(THRESH_BINARY_INV)` sobre ella: no es
+la tinta sino un **halo** alrededor de cada letra. La proyección del halo
+depende de la forma de la palabra: "logo" medía **0,00** sobre el halo y
+**0,25** sobre la tinta; "Nation" 0,25 en ambas (pasaba por casualidad). "No"
+medía 0,15 pero se excluía por tener 2 letras.
+**Fix:** la cursiva se mide sobre una máscara de tinta real (Otsu). Palabras
+de 2 letras solo si su propia inclinación pasa **y** son contiguas a una
+cursiva ("al *Guardian*" no). Umbrales sin cambios; R1 en verde; cuerpo real
+0-0,5 % de estilos. "No logo", "The Nation", "Guardian" en cursiva.
+**No cambiado (pendiente):** negrita y filetes siguen usando el halo. Es la
+causa de que los títulos en negrita salgan en redonda (DECISIONES v0.2.0 §5.1,
+cuya explicación de "trazos vaciados" queda corregida aquí: es el halo).
+Moverlos a la máscara de tinta exige re-validar R1/R10 con el extracto.
+
+## 7. Fuente en modo capa (R4b)
+
+Las cajas de la capa tienen la altura de la fuente invisible, no la de la
+tinta: se **re-miden sobre la imagen**. Extracto: 2.213 palabras, fuente con
+puntuación y tamaño en el informe.
+
+## 8. Cambios en `verificar_salida.py` (medida, no umbrales)
+
+- Columna `basura` (D14), umbral 0.
+- Cabeceras: tramos unidos sin añadir espacios; consistencia **por sección**
+  (falla una cabecera *casi* igual a una plantilla mayoritaria: lectura rota),
+  no por paridad de índice. Las pruebas 14 y 15 siguen fallando por
+  "sboct"/"sbocé".
+- Franja de cabecera `min(120 pt, 8 % del alto)`.
+- Los tokens basura de guías de la **referencia** no cuentan como palabras
+  que la salida deba reproducir.
+
+## 9. Notas para la evaluación
+
+- Este entorno no tiene Noto Serif: la cadena cae en Liberation Serif y la
+  métrica eligió **Cardo** en la prueba 16. En una máquina con Noto Serif la
+  familia puede variar; la puntuación queda en el informe.
+- Pesos: prueba 16 −85,2 % (14: −88,7 %); prueba 17 −41,1 % (15: −54,3 %).
+  La diferencia son las palabras y números de entrada conservados como imagen
+  (antes se perdían o eran basura) y el re-OCR de las páginas de índice.
+  Extracto −93,3 %.
+
+---
+
+# Sesión v0.2.0
 
 Registro de lo que se cambió en esta sesión, por qué, cómo se midió y qué se
 dejó deliberadamente sin tocar. Complementa a `AGENTS.md` (normas) e

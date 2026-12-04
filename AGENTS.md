@@ -298,11 +298,25 @@ Implementado y verificado (32 tests en verde, `ruff` limpio):
 - CLI: `--font-auto`, `--font-candidates`, `--font-dir`; la ruta `--config` ya respeta
   `--reuse-ocr-layer`, `--ocr-layer-min-quality` y `--preview-pages`.
 
+### Iteración pruebas 16/17 (ver `DECISIONES.md`, primera sección)
+
+- D14: guías de índice detectadas en la IMAGEN (`core/leaders.py`), borradas
+  antes del OCR, dibujadas como puntos reales; número anclado; capa ignorada en
+  páginas de índice; métrica `basura` en `verificar_salida.py` (umbral 0).
+- Palabras ilegibles / no vistas por el OCR → imagen en su sitio
+  (`core/unclaimed.py`); el texto vecino respeta el hueco.
+- Anti-parcheo por área (≥ 25 %, o ≥ 10 regiones y ≥ 15 %).
+- Cabeceras por sección confirmadas que reparan; número por vecinos contiguos;
+  nunca menos dígitos.
+- Cursiva medida sobre la tinta (el `binary` de `clean_image` es un HALO:
+  imagen invertida + adaptiveThreshold INV). Negrita/filetes aún sobre el halo.
+- Métrica de fuente también con capa reutilizada (re-medida sobre la imagen).
+
 Pendiente (orden recomendado):
 
 1. **Negrita de líneas enteras** (títulos/cabeceras salen en redonda): la regla de doble contraste
    compara la palabra con la mediana de SU línea (imposible si toda la línea es negrita) y el binario
-   adaptativo (bloque 31 px) vacía los trazos gruesos (un título de 22 pt en negrita mide 0,51× el
+   es un HALO alrededor de las letras (imagen invertida + umbral INV; ver DECISIONES §6) (un título de 22 pt en negrita mide 0,51× el
    trazo del cuerpo). Requiere medir sobre un binario Otsu/Sauvola y validar con `verificar_salida.py`
    sobre el extracto real (riesgo R1). Ver `DECISIONES.md` §5.
 2. Validar v0.2.0 sobre el extracto Naomi Klein (`naomi-prueba5.pdf`) con `verificar_salida.py` = 0
