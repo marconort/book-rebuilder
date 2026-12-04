@@ -35,7 +35,8 @@ MAX_ESTILOS_CUERPO = 20  # máx. palabras estilizadas fuera de títulos/headers/
 MAX_BARRAS_CUERPO = 0  # cero barras negras fuera de la zona de notas
 MIN_TOKENS_OK = 0.80  # 80% de tokens de la referencia presentes y en orden
 MAX_BASURA_GUIAS = 0  # cero tokens basura en guías de índice (D14)
-Y_HEADER = 120  # pt: por encima = header
+Y_HEADER = 120  # pt: por encima = header (como máximo)
+FRAC_HEADER = 0.08  # ... y como máximo el 8 % superior de la página (páginas altas)
 FRAC_PIE = 0.80  # y > 80% de la altura = zona de nota al pie (con su filete)
 
 
@@ -45,11 +46,25 @@ def sin_tildes(s: str) -> str:
     return unicodedata.normalize("NFC", s).lower()
 
 
-def tokens_pagina(page) -> list[str]:
-    """Tokens de texto en orden de lectura, excluidos headers."""
+def y_header(page) -> float:
+    """Límite de la franja de cabecera: 120 pt o el 8 % superior si es menor
+    (en una página de 1133 pt, un título a 117 pt no es una cabecera)."""
+    return min(Y_HEADER, FRAC_HEADER * page.rect.height)
+
+
+def tokens_pagina(page, sin_basura: bool = False) -> list[str]:
+    """Tokens de texto en orden de lectura, excluidos headers (y, si se pide,
+    los tokens basura de guías de índice: ver basura_guias)."""
     out = []
+    yh = y_header(page)
     for w in page.get_text("words"):
-        if w[1] < Y_HEADER:
+        if w[1] < yh:
+            continue
+        if sin_basura and (
+            set(w[4]) <= set(".·…")
+            or (_GUIA_MIXTA.match(w[4]) and not _ABREVIATURA.match(w[4]))
+            or _GUIA_LETRAS.match(w[4])
+        ):
             continue
         t = sin_tildes(w[4])
         t = re.sub(r"[^\wáéíóúñü]", "", t, flags=re.UNICODE)
@@ -70,7 +85,7 @@ def estilos_cuerpo(page) -> list[str]:
             for s in l["spans"]:
                 t = s["text"].strip()
                 y = s["bbox"][1]
-                if not t or y < Y_HEADER or y > FRAC_PIE * alto:
+                if not t or y < y_header(page) or y > FRAC_PIE * alto:
                     continue
                 if "Bold" in s["font"] or "Italic" in s["font"] or "Oblique" in s["font"]:
                     res.append(t)
@@ -139,8 +154,10 @@ def headers(page) -> list[str]:
         if b["type"] != 0:
             continue
         for l in b["lines"]:
-            if l["bbox"][1] < Y_HEADER:
-                out.append(" ".join(s["text"] for s in l["spans"]).strip())
+            if l["bbox"][1] < y_header(page):
+                # los tramos ya traen su espacio (MuPDF lo pone al inicio del
+                # siguiente): unirlos con " " fabricaba dobles espacios ('del  shock')
+                out.append("".join(s["text"] for s in l["spans"]).strip())
     return out
 
 
@@ -154,6 +171,17 @@ def subsecuencia_en_orden(ref: list[str], sal: list[str]) -> float:
 
 def plantilla_header(h: str) -> str:
     return sin_tildes(re.sub(r"\d+", "N", h))
+
+
+def letras_header(h: str) -> str:
+    """Letras de una cabecera, sin tildes, espacios ni cifras (clave de sección)."""
+    return re.sub(r"[^a-zñ]", "", sin_tildes(h))
+
+
+def similitud(a: str, b: str) -> float:
+    import difflib
+
+    return difflib.SequenceMatcher(a=a, b=b, autojunk=False).ratio()
 
 
 def main(origen: str, salida: str) -> int:
@@ -173,7 +201,9 @@ def main(origen: str, salida: str) -> int:
         if abs(pr.rect.width - ps.rect.width) > 0.5 or abs(pr.rect.height - ps.rect.height) > 0.5:
             print(f"FATAL: página {i + 1} cambia de tamaño ({pr.rect} -> {ps.rect})")
             return 1
-        tr, ts = tokens_pagina(pr), tokens_pagina(ps)
+        # la referencia (capa ocrmypdf) trae la basura de las guías de índice
+        # como "palabras": no cuenta como texto que la salida deba reproducir
+        tr, ts = tokens_pagina(pr, sin_basura=True), tokens_pagina(ps)
         dif = abs(len(ts) - len(tr)) / max(1, len(tr))
         ok_tokens = subsecuencia_en_orden(tr, ts)
         est = estilos_cuerpo(ps)
@@ -199,22 +229,20 @@ def main(origen: str, salida: str) -> int:
             f"{len(basura):>6}  " + " | ".join(hdrs) + ("   FALLO: " + ", ".join(problemas) if problemas else "")
         )
 
-    # consistencia de headers: voto por mayoría separado por paridad (verso/recto)
-    for paridad in (0, 1):
-        todos = []
-        for i in range(rec.page_count):
-            if i % 2 == paridad:
-                todos.extend(headers(rec[i]))
-        norm = [plantilla_header(h) for h in todos]
-        if not norm:
+    # consistencia de headers por SECCIÓN: un libro tiene varias plantillas
+    # ("N La doctrina del shock", "Agradecimientos N", "Sumario N") y un extracto
+    # puede no ser contiguo, así que no se vota por paridad de índice. Es fallo
+    # una cabecera CASI igual a una plantilla mayoritaria pero distinta (lectura
+    # rota: 'sboct', 'Ladoctrina'); una sección distinta no lo es.
+    todos = [h for i in range(rec.page_count) for h in headers(rec[i])]
+    claves = [letras_header(h) for h in todos]
+    cuenta = Counter(k for k in claves if k)
+    for h, k in zip(todos, claves):
+        if not k or cuenta[k] >= 2:
             continue
-        plantilla, veces = Counter(norm).most_common(1)[0]
-        desviados = [h for h, n in zip(todos, norm) if n != plantilla]
-        if desviados:
-            print(
-                f"FALLO: headers {'pares' if paridad == 0 else 'impares'} desviados de la plantilla "
-                f"mayoritaria '{plantilla}' ({veces}/{len(norm)}): {desviados}"
-            )
+        casi = [m for m, n in cuenta.items() if n >= 2 and similitud(k, m) >= 0.75]
+        if casi:
+            print(f"FALLO: header {h!r} es una lectura rota de la plantilla '{casi[0]}'")
             fallos += 1
 
     print(f"\n{'OK: sin fallos' if fallos == 0 else f'FALLOS: {fallos}'}")
