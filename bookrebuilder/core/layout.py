@@ -38,6 +38,7 @@ _ITALIC_WORD_THETA = 0.10  # cursiva incrustada en línea recta (D10): rectas mi
 _ITALIC_WORD_REL = 0.05
 _ITALIC_WORD_MIN_H = 8
 _ITALIC_WORD_MIN_LEN = 3
+_ITALIC_SHORT_LEN = 2  # 'No' de "No logo": solo junto a otra palabra en cursiva
 _ITALIC_MIN_WORD_H = 5
 FOOTNOTE_ZONE_FRAC = 0.80
 _FOOTNOTE_SIZE_RATIO = 0.9
@@ -287,11 +288,26 @@ def mark_italic(lines: list[Line], binary: np.ndarray | None) -> None:
             continue
         line_theta = line_thetas.get(id(ln)) or 0.0
         word_thr = max(_ITALIC_WORD_THETA, line_theta + _ITALIC_WORD_REL)
+        thetas: list[float | None] = []
         for w in ln.words:
-            if len(w.text.strip()) < _ITALIC_WORD_MIN_LEN or w.h < _ITALIC_WORD_MIN_H:
+            if len(w.text.strip()) < _ITALIC_SHORT_LEN or w.h < _ITALIC_WORD_MIN_H:
+                thetas.append(None)
                 continue
             wt = _line_slant(binary, (w.x0, w.y0, w.x1, w.y1))
-            if wt is not None and wt >= word_thr:
+            thetas.append(wt)
+            if wt is not None and wt >= word_thr and len(w.text.strip()) >= _ITALIC_WORD_MIN_LEN:
+                w.italic = True
+        # palabras cortas ('No' de "No logo") solo si su propia inclinación pasa
+        # el umbral Y es contigua a una palabra en cursiva: aisladas ('yo') no
+        for k, w in enumerate(ln.words):
+            wt = thetas[k]
+            if w.italic or wt is None or wt < word_thr:
+                continue
+            if len(w.text.strip()) >= _ITALIC_WORD_MIN_LEN:
+                continue
+            prev_it = k > 0 and ln.words[k - 1].italic
+            next_it = k + 1 < len(ln.words) and ln.words[k + 1].italic
+            if prev_it or next_it:
                 w.italic = True
 
 
@@ -540,6 +556,7 @@ def build_layout(
     native_binary: np.ndarray | None = None,
     native_scale: float = 1.0,
     model: DocumentModel | None = None,
+    ink: np.ndarray | None = None,
 ) -> PageLayout:
     """Construye la jerarquía líneas/bloques de una página OCR, en orden de lectura.
 
@@ -551,7 +568,11 @@ def build_layout(
     dpi de OCR) y sus bboxes se reescalan a la escala de ``ocr``. Si se pasa
     ``model`` (modelo del documento), la clasificación de título/nota usa el
     tamaño de cuerpo GLOBAL del modelo y los filetes se filtran por posición
-    (zona de notas + caja de texto común).
+    (zona de notas + caja de texto común). ``ink`` es la máscara de TINTA real
+    (Otsu) en la escala del OCR: la cursiva se mide sobre ella. ``binary`` sale de
+    un umbral adaptativo sobre la imagen invertida y marca un HALO alrededor de
+    cada letra, que deforma la proyección según la forma de la palabra ('logo'
+    medía 0,00 sobre el halo y 0,25 sobre la tinta; 'Nation' 0,25 en ambas).
     """
     words = [w for w in ocr.words if w.text.strip() and w.conf >= _LOW_CONF_FLOOR]
     for w in words:
@@ -561,7 +582,7 @@ def build_layout(
     body_font_px = float(median(sizes)) if sizes else (median([ln.font_px for ln in lines]) if lines else 0.0)
     mark_bold(lines, binary, body_font_px)
     mark_rules(lines, body_font_px)
-    mark_italic(lines, binary)
+    mark_italic(lines, ink if ink is not None else binary)
     body_ref = model.body_font_px if model is not None and model.body_font_px > 0 else body_font_px
     for ln in lines:
         if ln.kind != "rule":

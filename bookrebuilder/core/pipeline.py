@@ -253,7 +253,12 @@ def _sample_document_model(pool, src, infos, selected, cfg: JobConfig, engine, p
         else:
             binary_ocr = binary_native
         layout = build_layout(
-            ocr, binary_ocr, min_conf=cfg.min_word_conf, native_binary=binary_native, native_scale=scale
+            ocr,
+            binary_ocr,
+            min_conf=cfg.min_word_conf,
+            native_binary=binary_native,
+            native_scale=scale,
+            ink=_page_ink(work),
         )
         all_lines = [ln for b in layout.blocks for ln in b.lines]
         ink = _layer_ink(ocr, work)
@@ -295,6 +300,14 @@ def _sample_document_model(pool, src, infos, selected, cfg: JobConfig, engine, p
         return None, font_samples, header
     model = build_document_model(samples)
     return model, font_samples, model.header
+
+
+def _page_ink(work: PageImage) -> np.ndarray:
+    """Máscara de tinta real (Otsu) de la página en la escala del OCR, sin las
+    guías de índice; la usan las medidas de estilo (cursiva)."""
+    gray = cv2.cvtColor(work.color(), cv2.COLOR_BGR2GRAY)
+    erase_leaders(gray, work.leaders)
+    return ink_mask(gray)
 
 
 def _layer_ink(ocr: OcrPage, work: PageImage):
@@ -605,6 +618,7 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                     native_binary=binary_native,
                     native_scale=scale,
                     model=doc_model,
+                    ink=_page_ink(img),
                 )
                 fallback_regions: list = []
                 extra_notes: list[str] = []

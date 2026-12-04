@@ -128,3 +128,67 @@ def test_justified_body_line_places_words_at_original_x():
     for t in ("fin", "de", "parrafo."):
         assert t in tokens, f"{t!r} no aparece como token separado en {tokens!r}"
     doc.close()
+
+
+def test_embedded_italic_title_with_short_word_on_ink_mask(tmp_path):
+    """'logo' de "No logo" (cursiva incrustada) debe salir en cursiva: la
+    inclinación se mide sobre la TINTA (sobre el halo medía 0,00). El resto de la
+    página plana no puede pasar del 1 % de estilos (protección contra falsas
+    cursivas)."""
+    from bookrebuilder.core.config import JobConfig
+    from bookrebuilder.core.pipeline import run_job
+    from tests.conftest import scanify
+
+    src = tmp_path / "t.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    plain = "mi leal editora y fiel defensora de la obra desde hace muchos años y me sigue"
+    y = 100.0
+    for k in range(24):
+        if k == 10:
+            x = 72.0
+            for text, font in (
+                ("editora y fiel defensora desde ", "tiro"),
+                ("No logo", "tiit"),
+                (" y me sigue", "tiro"),
+            ):
+                page.insert_text((x, y), text, fontname=font, fontsize=11)
+                x += pymupdf.Font(font).text_length(text, fontsize=11)
+        else:
+            page.insert_text((72.0, y), plain, fontname="tiro", fontsize=11)
+        y += 18
+    doc.save(str(src))
+    doc.close()
+    scan = tmp_path / "s.pdf"
+    scanify(src, scan)
+    out = tmp_path / "o.pdf"
+    run_job(JobConfig(input_path=scan, output_path=out, workers=2, overwrite=True))
+    with pymupdf.open(out) as d:
+        spans = [s for b in d[0].get_text("dict")["blocks"] if b["type"] == 0 for ln in b["lines"] for s in ln["spans"]]
+    styled = [s["text"].strip() for s in spans if "Italic" in s["font"] or "Bold" in s["font"]]
+    assert any("logo" in t for t in styled), styled
+    words = sum(len(s["text"].split()) for s in spans)
+    false_styled = sum(len(t.split()) for t in styled if "logo" not in t and t != "No")
+    assert false_styled / words < 0.01, styled
+
+
+def test_short_word_italic_needs_own_slant_and_italic_neighbour(monkeypatch):
+    """Palabra de 2 letras: cursiva solo si su PROPIA inclinación pasa el umbral
+    y es contigua a una palabra en cursiva ('No' de "No logo" sí; 'yo' aislado
+    no; 'al' de "al Guardian", recto, tampoco aunque esté junto a la cursiva)."""
+    from bookrebuilder.core import layout as L
+
+    slants = {"desde": 0.0, "No": 0.15, "logo": 0.25, "yo": 0.15, "al": 0.0, "Guardian": 0.25, "y": 0.0}
+
+    def fake_slant(_binary, bbox):
+        return 0.0 if bbox[2] - bbox[0] > 900 else slants[words_by_x[bbox[0]]]
+
+    texts = ["desde", "No", "logo", "y", "yo", "al", "Guardian"]
+    words = [RawWord(t, 100 + 120 * k, 100, 200 + 120 * k, 140, 95) for k, t in enumerate(texts)]
+    words_by_x = {w.x0: w.text for w in words}
+    line = Line(words=words, bbox=(100, 100, 1100, 140))
+    monkeypatch.setattr(L, "_line_slant", fake_slant)
+    L.mark_italic([line], np.zeros((10, 10), np.uint8))
+    got = {w.text: w.italic for w in words}
+    assert got["No"] and got["logo"] and got["Guardian"]
+    assert not got["yo"] and not got["al"] and not got["desde"]
