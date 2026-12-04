@@ -310,6 +310,25 @@ def _page_ink(work: PageImage) -> np.ndarray:
     return ink_mask(gray)
 
 
+def _layer_note(ocr: OcrPage, work: PageImage, action: str) -> str:
+    """Nota sobre la capa OCR invisible de la página de entrada, coherente con lo
+    que se hizo de verdad (antes decía 'reconstruida como texto vectorial' en una
+    portada conservada como imagen)."""
+    if action != "rebuilt":
+        return "tenía capa OCR invisible (p. ej. ocrmypdf); la página se conserva como imagen (la capa no se usa)"
+    if ocr.engine == "pdf-layer":
+        return "capa OCR existente reutilizada (pdf-layer): reconstruida como texto vectorial sin re-OCR"
+    why = (
+        "página de índice: la capa trae las guías de puntos como letras"
+        if work.leaders
+        else "capa insuficiente o de baja calidad"
+    )
+    return (
+        f"tenía capa OCR invisible (p. ej. ocrmypdf) pero se re-OCRó la imagen ({why}): "
+        "reconstruida como texto vectorial"
+    )
+
+
 def _layer_ink(ocr: OcrPage, work: PageImage):
     """Máscara de tinta para re-medir las palabras de una capa OCR reutilizada
     (sus cajas no son de tinta); None con OCR propio (sus cajas ya lo son)."""
@@ -785,14 +804,7 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                         notes=notes + header_notes,
                     )
                 if w_info.has_ocr_layer:
-                    if ocr.engine == "pdf-layer":
-                        res.notes.append(
-                            "capa OCR existente reutilizada (pdf-layer): reconstruida como texto vectorial sin re-OCR"
-                        )
-                    else:
-                        res.notes.append(
-                            "tenía capa OCR invisible (p. ej. ocrmypdf) pero se re-OCRó la imagen: reconstruida como texto vectorial"
-                        )
+                    res.notes.append(_layer_note(ocr, img, res.action))
                 results.append(res)
 
         _check_cancel(cancel_event)

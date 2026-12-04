@@ -165,3 +165,19 @@ def test_font_metric_samples_body_words_with_reused_layer(tmp_path):
     size = re.search(r"tamaño de cuerpo medido por métrica: ([\d.]+) pt", notes)
     assert size and abs(float(size.group(1)) / 11.0 - 1) < 0.05, notes
     assert any("pdf-layer" in n for r in rep.page_results for n in r.notes)
+
+
+def test_layer_note_matches_what_was_done():
+    """Cosmético (prueba 15, p1): la nota no puede decir 'reconstruida como texto
+    vectorial' en una portada conservada como imagen."""
+    from bookrebuilder.core.model import OcrPage
+    from bookrebuilder.core.pipeline import _layer_note
+
+    img = PageImage(img=None, sx=1, sy=1)
+    ocr = OcrPage(words=[], img_w=1, img_h=1, engine="tesseract")
+    assert "conserva como imagen" in _layer_note(ocr, img, "image_fallback")
+    assert "texto vectorial" not in _layer_note(ocr, img, "image_fallback")
+    layer = OcrPage(words=[], img_w=1, img_h=1, engine="pdf-layer")
+    assert "reutilizada" in _layer_note(layer, img, "rebuilt")
+    img.leaders = [object()]
+    assert "índice" in _layer_note(ocr, img, "rebuilt")
