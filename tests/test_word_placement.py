@@ -65,3 +65,35 @@ def test_tight_gaps_fall_back_to_line_placement_and_stay_searchable():
     page = _render(line)
     words = [w[4] for w in page.get_text("words")]
     assert words == texts
+
+
+def test_style_spans_follow_each_other_with_one_space():
+    """Cabecera con 'shock' en cursiva: con la fuente digital más estrecha que la
+    del escaneo, el tramo quedaba lejos y la extracción lo partía en otra línea
+    ('18 La doctrina del' / 'shock'); con dos espacios salía 'del  shock'.
+    Tramos en versalitas más anchos no deben solaparse."""
+    import pymupdf
+
+    from bookrebuilder.core.fonts import resolve_font_set
+    from bookrebuilder.core.model import Line, RawWord
+    from bookrebuilder.core.rebuild import FontCache, _place_line
+    from bookrebuilder.core.renderer import PageImage
+
+    img = PageImage(img=None, sx=0.24, sy=0.24, dpi=300)
+    cache = FontCache(resolve_font_set())
+    for shock_x0 in (1500, 1050):  # hueco enorme / solape con el tramo anterior
+        words = [
+            RawWord("18", 200, 100, 260, 150, 95),
+            RawWord("La", 300, 100, 360, 150, 95),
+            RawWord("doctrina", 400, 100, 700, 150, 95),
+            RawWord("del", 740, 100, 1100, 150, 95),
+            RawWord("shock", shock_x0, 100, shock_x0 + 200, 150, 95, italic=True),
+        ]
+        line = Line(words=words, bbox=(200, 100, shock_x0 + 200, 150), font_px=50, baseline_px=140, kind="header")
+        doc = pymupdf.open()
+        page = doc.new_page(width=600, height=400)
+        _place_line(page, img, line, cache, "line")
+        text = page.get_text("text").strip()
+        assert text == "18 La doctrina del shock", repr(text)
+        spans = [s for b in page.get_text("dict")["blocks"] for ln in b["lines"] for s in ln["spans"]]
+        assert spans[1]["bbox"][0] >= spans[0]["bbox"][2] - 0.5, "los tramos no se solapan"

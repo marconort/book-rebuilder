@@ -35,6 +35,7 @@ _WIDTH_FIT_LO = 0.75
 _WIDTH_FIT_HI = 1.30
 _MIN_FS = 3.0
 _MAX_FS = 200.0
+_MAX_SPAN_GAP = 1.6
 _SIZE_K_LO = 0.75
 _SIZE_K_HI = 1.40
 
@@ -208,15 +209,23 @@ def _place_line(
                 x += widths[i] + gap
                 i += 1
         return
+    prev_end = None
     for span_idx, ((bold, italic), span_words) in enumerate(spans):
         file = fontset.file_for(bold=bold, italic=italic)
         font, alias, fontfile = cache.entry(file, bold, italic)
         text = " ".join(w.text for w in span_words)
         x = img.x_pt(span_words[0].x0)
-        if span_idx > 0:
-            space_w = font.text_length(" ", fontsize=fs)
-            text = " " + text
-            x -= space_w
+        space_w = font.text_length(" ", fontsize=fs)
+        if span_idx > 0 and prev_end is not None and (x < prev_end + space_w or x > prev_end + _MAX_SPAN_GAP * space_w):
+            # el tramo sigue al anterior con un espacio normal: si la fuente
+            # digital es más ancha (versalitas) se solaparían, y si es más
+            # estrecha quedaría un hueco que la extracción parte en otra
+            # línea ('18 La doctrina del' / 'shock')
+            x = prev_end + space_w
+        # sin espacio literal al inicio del tramo: el hueco de un espacio ya
+        # lo convierte la extracción en un espacio; con los dos salían dobles
+        # espacios ('del  shock') al unir tramos
+        prev_end = x + font.text_length(text, fontsize=fs)
         page.insert_text(
             (x, base_pt),
             text,
