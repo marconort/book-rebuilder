@@ -426,3 +426,16 @@ def test_word_level_italic_detected_in_upright_line():
     flags = {w.text: w.italic for ln in lines for w in ln.words}
     assert flags.get("geographisch-statistische") is True
     assert flags.get("le") is False and flags.get("suite") is False and flags.get("texte") is False
+
+
+def test_rule_candidate_inside_word_box_is_rejected():
+    """La parte alta de un número de índice ('411') a baja resolución forma una
+    franja horizontal fina: no es un filete porque cae dentro de una palabra OCR."""
+    from bookrebuilder.core.layout import _inside_word
+    from bookrebuilder.core.model import Line, RawWord
+
+    word = RawWord(text="411", x0=2709, y0=3955, x1=2819, y1=4022, conf=90)
+    line = Line(words=[word], bbox=(2709, 3955, 2819, 4022))
+    assert _inside_word((2736, 3960, 2812, 3967), [line])
+    # un filete de nota al pie bajo el texto (fuera de toda palabra) se conserva
+    assert not _inside_word((300, 4100, 900, 4104), [line])

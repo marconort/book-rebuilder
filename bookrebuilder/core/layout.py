@@ -363,6 +363,19 @@ def _clear_above(binary: np.ndarray, x: int, y: int, w: int, img_h: int) -> bool
     return (band > 0).mean() < 0.02
 
 
+def _inside_word(bbox, lines: list[Line]) -> bool:
+    """True si el candidato a filete cae dentro de la caja de una palabra OCR (más
+    de la mitad de su ancho): es el borde de unos glifos (p. ej. la parte alta de
+    un número de índice "411" a baja resolución), no un filete."""
+    x0, y0, x1, y1 = bbox
+    for ln in lines:
+        for w in ln.words:
+            ix = min(x1, w.x1) - max(x0, w.x0)
+            if ix > 0.5 * (x1 - x0) and w.y0 <= (y0 + y1) / 2 <= w.y1:
+                return True
+    return False
+
+
 def detect_rules(binary: np.ndarray, img_w: int, img_h: int, existing: list[Line]) -> list[Line]:
     """Detecta filetes horizontales por morfología (líneas finas y anchas de tinta)
     aunque el OCR no haya producido ninguna palabra para ellos.
@@ -564,6 +577,7 @@ def build_layout(
         ]
     else:
         morph_rules = detect_rules(binary, ocr.img_w, ocr.img_h, lines) if binary is not None else []
+    morph_rules = [r for r in morph_rules if not _inside_word(r.bbox, lines)]
     text_box = model.text_box if model is not None else None
     morph_rules = [r for r in morph_rules if _rule_position_ok(r.bbox, lines, ocr.img_w, ocr.img_h, text_box)]
     rules = text_rules + morph_rules
