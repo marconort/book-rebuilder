@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -437,6 +438,88 @@ def _dirty_leader_numbers(layout: PageLayout) -> list:
 _DIGIT_WIDTH_TOL = 0.20  # cifras de imprenta: ancho tabular
 
 
+_ENTRY_NUMBER_RE = re.compile(r"^\d{1,3}\.?$")
+
+
+def _toc_dubious_words(layout: PageLayout, leaders) -> list:
+    """Página de índice (>= 2 guías asociadas): las palabras de confianza baja de
+    las entradas ('15100231' conf. 12 por la cursiva 'tsunami»') se conservan como
+    imagen en su sitio, no como texto dudoso. Cabeceras y folios no: se reparan
+    con su plantilla."""
+    if sum(1 for r in leaders if r.attached) < 2:
+        return []
+    out = []
+    for b in layout.blocks:
+        for ln in b.lines:
+            if ln.kind in ("header", "footer", "page_number", "rule"):
+                continue
+            keep = []
+            for w in ln.words:
+                if w.low_conf:
+                    out.append((float(w.x0), float(w.y0), float(w.x1), float(w.y1)))
+                else:
+                    keep.append(w)
+            ln.words = keep
+    return out
+
+
+def _dirty_entry_number_slots(layout: PageLayout, leaders) -> list:
+    """Página de índice: (línea, palabras) del hueco del número de entrada (el
+    margen izquierdo, antes de la columna del título) cuando no es un número
+    limpio ('.', '-', '1NA .', 'No)'). La columna sale de las entradas que sí se
+    leyeron bien ('10.', '11.'); sin al menos 2, no se toca nada."""
+    if sum(1 for r in leaders if r.attached) < 2:
+        return []
+    lines = [ln for b in layout.blocks for ln in b.lines if len(ln.words) >= 3 and ln.kind == "body"]
+    clean = [ln for ln in lines if _ENTRY_NUMBER_RE.match(ln.words[0].text)]
+    if len(clean) < 2:
+        return []
+    col = float(np.median([ln.words[1].x0 for ln in clean]))
+    num_x0 = float(np.median([ln.words[0].x0 for ln in clean]))
+    gap = float(np.median([ln.words[1].x0 - ln.words[0].x1 for ln in clean]))
+    out = []
+    for ln in lines:
+        slot = [w for w in ln.words if w.x1 <= col - 0.5 * gap]
+        if not slot or slot[0].x0 > col:
+            continue
+        if slot[0].x0 < num_x0 - 3 * gap:  # no es la columna de números de entrada
+            continue
+        text = "".join(w.text for w in slot)
+        if not _ENTRY_NUMBER_RE.match(text):
+            # la caja OCR de '.' o '-' cubre solo ese signo, no el dígito que lo
+            # precede: el hueco es toda la columna de números de la línea
+            box = (
+                min(min(w.x0 for w in slot), num_x0 - 0.5 * gap),
+                min(ln.bbox[1], min(w.y0 for w in slot)),
+                max(w.x1 for w in slot),
+                max(ln.bbox[3], max(w.y1 for w in slot)),
+            )
+            out.append((ln, slot, box))
+    return out
+
+
+def _recover_entry_number(engine, gray: np.ndarray, line: Line, words: list, box, cfg: JobConfig) -> bool:
+    """Re-OCR (psm 7, 4x) del hueco del número de entrada; si sale un número de
+    entrada limpio, sustituye a la basura."""
+    new = _refine_region(engine, gray, box, cfg.language, scale=4, psm=7, min_conf=cfg.min_word_conf)
+    if not new:
+        return False
+    text = "".join(w.text for w in new).strip()
+    if not _ENTRY_NUMBER_RE.match(text) or any(w.low_conf for w in new):
+        return False
+    merged = RawWord(
+        text=text,
+        x0=min(w.x0 for w in new),
+        y0=min(w.y0 for w in new),
+        x1=max(w.x1 for w in new),
+        y1=max(w.y1 for w in new),
+        conf=min(w.conf for w in new),
+    )
+    rest = [w for w in line.words if all(w is not x for x in words)]
+    line.words = [merged, *rest]
+    return True
+
+
 def _recover_leader_number(
     engine, gray: np.ndarray, layout: PageLayout, box, cfg: JobConfig, line: Line | None = None
 ) -> bool:
@@ -485,6 +568,7 @@ def _fallback_covers_page(layout: PageLayout, fallback_regions: list) -> bool:
 
 MAX_PATCH_REGIONS = 10
 MAX_PATCH_AREA = 0.25
+MIN_PATCH_AREA_FOR_COUNT = 0.15  # un recorte de línea pesa 3-5 % del texto; uno de palabra 1-2 %
 
 
 def _too_patched(layout: PageLayout, fallback_regions: list) -> str | None:
@@ -494,16 +578,18 @@ def _too_patched(layout: PageLayout, fallback_regions: list) -> str | None:
     regiones o cubren >= MAX_PATCH_AREA del área de texto; None si no."""
     if not fallback_regions:
         return None
-    if len(fallback_regions) >= MAX_PATCH_REGIONS:
-        return f"{len(fallback_regions)} regiones de fallback"
     text_area = sum(
         (ln.bbox[2] - ln.bbox[0]) * (ln.bbox[3] - ln.bbox[1]) for b in layout.blocks for ln in b.lines if ln.words
     )
     if text_area <= 0:
-        return None
-    patched = sum(max(0.0, r[2] - r[0]) * max(0.0, r[3] - r[1]) for r in fallback_regions)
-    if patched / text_area >= MAX_PATCH_AREA:
-        return f"regiones de fallback sobre el {100 * patched / text_area:.0f} % del texto"
+        return f"{len(fallback_regions)} regiones de fallback" if len(fallback_regions) >= MAX_PATCH_REGIONS else None
+    frac = sum(max(0.0, r[2] - r[0]) * max(0.0, r[3] - r[1]) for r in fallback_regions) / text_area
+    if frac >= MAX_PATCH_AREA:
+        return f"regiones de fallback sobre el {100 * frac:.0f} % del texto"
+    # muchas regiones solo es mosaico si además pesan: una docena de recortes de
+    # palabra (números de entrada ilegibles de un índice) no lo es; diez líneas sí
+    if len(fallback_regions) >= MAX_PATCH_REGIONS and frac >= MIN_PATCH_AREA_FOR_COUNT:
+        return f"{len(fallback_regions)} regiones de fallback ({100 * frac:.0f} % del texto)"
     return None
 
 
@@ -643,7 +729,25 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                 extra_notes: list[str] = []
                 if img.leaders:
                     removed, missing = attach_leaders(layout, img.leaders)
+                    dubious = _toc_dubious_words(layout, img.leaders)
+                    if dubious:
+                        fallback_regions.extend(dubious)
+                        extra_notes.append(
+                            f"índice: {len(dubious)} palabra(s) de confianza baja conservada(s) como imagen "
+                            "(texto dudoso en una entrada)"
+                        )
                     dirty = _dirty_leader_numbers(layout)
+                    slots = _dirty_entry_number_slots(layout, img.leaders)
+                    if slots:
+                        gray_fix = cv2.cvtColor(img.color(), cv2.COLOR_BGR2GRAY)
+                        erase_leaders(gray_fix, img.leaders)
+                        for line, words, box in slots:
+                            if not _recover_entry_number(engine, gray_fix, line, words, box, cfg):
+                                fallback_regions.append(box)
+                                line.words = [w for w in line.words if all(w is not x for x in words)]
+                                extra_notes.append(
+                                    "número de entrada de índice ilegible conservado como imagen en su sitio"
+                                )
                     if missing or dirty:
                         gray_fix = cv2.cvtColor(img.color(), cv2.COLOR_BGR2GRAY)
                         erase_leaders(gray_fix, img.leaders)

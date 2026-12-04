@@ -142,3 +142,48 @@ def test_body_page_has_no_leaders(tmp_path):
     with pymupdf.open(scan) as doc:
         work, _, _, _ = _prepare_page(doc, 0, cfg)
     assert work.leaders == []
+
+
+def _toc_layout_with_entries():
+    from bookrebuilder.core.leaders import LeaderRun
+    from bookrebuilder.core.model import Block, Line, PageLayout, RawWord
+
+    def entry(num, title, y, conf=95.0):
+        words = [RawWord(num, 100, y, 150, y + 40, 90.0)] if num else []
+        words += [RawWord(t, 200 + 160 * k, y, 340 + 160 * k, y + 40, conf) for k, t in enumerate(title.split())]
+        return Line(words=words, bbox=(100, y, 900, y + 40), baseline_px=y + 35)
+
+    lines = [
+        entry("10.", "La democracia que", 100),
+        entry("11.", "Una joven democracia", 200),
+        entry("-", "Terapia de shock", 300),  # '14.' leído como '-'
+        entry("12.", "El documento capitalista", 400),
+    ]
+    layout = PageLayout(blocks=[Block(lines=lines, bbox=(100, 100, 900, 440))], img_w=1000, img_h=1400)
+    leaders = [LeaderRun(xs=[0.0], cy=0, pitch=40, dot_w=6, dot_h=6, bbox=(0, 0, 1, 1), attached=True)] * 2
+    return layout, leaders, lines
+
+
+def test_dirty_entry_number_slot_covers_the_whole_number_column():
+    from bookrebuilder.core.pipeline import _dirty_entry_number_slots
+
+    layout, leaders, lines = _toc_layout_with_entries()
+    slots = _dirty_entry_number_slots(layout, leaders)
+    assert len(slots) == 1
+    line, words, box = slots[0]
+    assert line is lines[2] and [w.text for w in words] == ["-"]
+    assert box[0] <= 100 and box[2] >= 150, "la caja cubre la columna de números, no solo el '-'"
+
+
+def test_toc_low_conf_words_become_image_regions():
+    from bookrebuilder.core.pipeline import _toc_dubious_words
+
+    layout, leaders, lines = _toc_layout_with_entries()
+    lines[1].words[2].low_conf = True  # '15100231' por 'tsunami»' con conf. 12
+    regions = _toc_dubious_words(layout, leaders)
+    assert len(regions) == 1
+    assert all(not w.low_conf for w in lines[1].words)
+    # sin guías asociadas (página normal) no se toca nada
+    layout2, _, lines2 = _toc_layout_with_entries()
+    lines2[1].words[2].low_conf = True
+    assert _toc_dubious_words(layout2, []) == []

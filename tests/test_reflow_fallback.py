@@ -65,7 +65,9 @@ def test_too_many_fallback_regions_means_full_page_image():
     layout = PageLayout(blocks=[Block(lines=lines, bbox=(100, 100, 900, 1500))], img_w=1000, img_h=1600)
     few = [(100, 100, 140, 140)] * 3
     assert _too_patched(layout, few) is None
-    many = [(100, y, 140, y + 40) for y in range(100, 100 + 60 * MAX_PATCH_REGIONS, 60)]
-    assert _too_patched(layout, many) is not None
+    many_lines = [(100, y, 900, y + 40) for y in range(100, 100 + 60 * MAX_PATCH_REGIONS, 60)]
+    assert _too_patched(layout, many_lines) is not None  # diez líneas: mosaico
+    many_words = [(100, y, 140, y + 40) for y in range(100, 100 + 60 * MAX_PATCH_REGIONS, 60)]
+    assert _too_patched(layout, many_words) is None  # diez recortes de palabra: no
     big = [(100, 100, 900, 700)]  # pocas regiones pero sobre buena parte del texto
     assert _too_patched(layout, big) is not None
