@@ -25,7 +25,8 @@ tamaño uniforme.
 Reglas conservadoras: solo se cambia de la fuente por defecto de la cadena si la
 mejor candidata la mejora claramente (``SWITCH_RATIO``) con suficientes palabras
 medibles; una candidata sin todos los glifos del texto se descarta; las capas OCR
-reutilizadas (``pdf-layer``) no tienen cajas de tinta y no se usan para medir.
+reutilizadas (``pdf-layer``) no tienen cajas de tinta: sus palabras se re-miden
+sobre la imagen (``samples_from_lines(..., ink=...)``).
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pymupdf
 
@@ -201,8 +203,32 @@ def qualifies(text: str, conf: float, h_px: float, bold: bool = False, italic: b
     return sum(ch.isalpha() for ch in t) >= 2 * len(t) / 3
 
 
-def samples_from_lines(lines, kinds=("body",)) -> list[WordSample]:
-    """Extrae palabras medibles de líneas de layout de los tipos indicados."""
+def ink_mask(gray: np.ndarray) -> np.ndarray:
+    """Máscara de tinta (Otsu) de una imagen de página de cualquier polaridad."""
+    flag = cv2.THRESH_BINARY if int(np.median(gray)) < 128 else cv2.THRESH_BINARY_INV
+    return cv2.threshold(gray, 0, 255, flag | cv2.THRESH_OTSU)[1]
+
+
+def _ink_box(ink: np.ndarray, w) -> tuple[float, float] | None:
+    """(ancho, alto) de la tinta dentro de la caja de la palabra ``w``."""
+    h, wd = ink.shape
+    x0, y0, x1, y1 = max(0, int(w.x0)), max(0, int(w.y0)), min(wd, int(w.x1)), min(h, int(w.y1))
+    crop = ink[y0:y1, x0:x1]
+    if crop.size == 0:
+        return None
+    ys, xs = np.nonzero(crop)
+    if ys.size == 0:
+        return None
+    return float(xs.max() - xs.min() + 1), float(ys.max() - ys.min() + 1)
+
+
+def samples_from_lines(lines, kinds=("body",), ink: np.ndarray | None = None) -> list[WordSample]:
+    """Extrae palabras medibles de líneas de layout de los tipos indicados.
+
+    Con ``ink`` (máscara de tinta de la página) las cajas se re-miden sobre la
+    imagen: imprescindible con una capa OCR reutilizada (pdf-layer), cuyas cajas
+    tienen la altura uniforme de la fuente invisible y no la de la tinta (R4b:
+    'solo 0/2 palabras medibles' con ~1.600 palabras de cuerpo)."""
     out: list[WordSample] = []
     for ln in lines:
         if ln.kind not in kinds:
@@ -210,8 +236,15 @@ def samples_from_lines(lines, kinds=("body",)) -> list[WordSample]:
         for w in ln.words:
             if getattr(w, "low_conf", False):
                 continue
-            if qualifies(w.text, w.conf, w.h, w.bold, w.italic):
-                out.append(WordSample(w.text.strip(), float(w.w), float(w.h)))
+            if ink is not None:
+                box = _ink_box(ink, w)
+                if box is None:
+                    continue
+                ww, hh = box
+            else:
+                ww, hh = float(w.w), float(w.h)
+            if qualifies(w.text, w.conf, hh, w.bold, w.italic):
+                out.append(WordSample(w.text.strip(), ww, hh))
     return out
 
 
@@ -443,8 +476,8 @@ class FontSelector:
                 else:
                     alt = ", ".join(f"{c.fontset.family} {c.total:.3f}" for c in ranked[:3])
                     self.notes.append(
-                        f"fuente de cuerpo: {self.default.family} (puntuación {base:.3f}; ninguna candidata la mejora "
-                        f"un {100 * (1 - SWITCH_RATIO):.0f} %; mejores: {alt or '—'})"
+                        f"fuente de cuerpo: {self.default.family} (puntuación {base:.3f} sobre {len(body)} palabras; "
+                        f"ninguna candidata la mejora un {100 * (1 - SWITCH_RATIO):.0f} %; mejores: {alt or '—'})"
                     )
         else:
             self.notes.append(f"fuente de cuerpo: {self.default.family} (fijada por el usuario)")

@@ -22,7 +22,14 @@ import pymupdf
 from .config import JobConfig
 from .docmodel import build_document_model
 from .figures import detect_figures
-from .fontmatch import FontSelector, WordSample, estimate_size_px, ink_metrics_for, samples_from_lines
+from .fontmatch import (
+    FontSelector,
+    WordSample,
+    estimate_size_px,
+    ink_mask,
+    ink_metrics_for,
+    samples_from_lines,
+)
 from .headers import MAX_SAMPLES, MIN_SAMPLES, apply_header_model, build_header_model
 from .image_clean import clean_image
 from .layout import (
@@ -213,8 +220,8 @@ def _sample_document_model(pool, src, infos, selected, cfg: JobConfig, engine, p
     Devuelve (modelo o None si hay menos de MIN_SAMPLES páginas, FontSamples):
     las palabras medibles se recogen aunque haya pocas páginas (la elección de
     fuente se hace ANTES de reconstruir la primera página, para que todo el libro
-    use la misma familia). Las capas OCR reutilizadas (pdf-layer) no tienen cajas
-    de tinta y no aportan palabras."""
+    use la misma familia). Las palabras de una capa OCR reutilizada (pdf-layer)
+    se re-miden sobre la imagen porque sus cajas no son de tinta."""
     font_samples = FontSamples()
     candidates = [
         p - 1
@@ -248,13 +255,13 @@ def _sample_document_model(pool, src, infos, selected, cfg: JobConfig, engine, p
         layout = build_layout(
             ocr, binary_ocr, min_conf=cfg.min_word_conf, native_binary=binary_native, native_scale=scale
         )
-        if ocr.engine != "pdf-layer":
-            all_lines = [ln for b in layout.blocks for ln in b.lines]
-            body_words = samples_from_lines(all_lines, kinds=("body",))
-            font_samples.body.extend(body_words)
-            font_samples.titles.extend(samples_from_lines(all_lines, kinds=("title",)))
-            font_samples.texts.extend(ln.text for ln in all_lines)
-            font_samples.per_page.append((body_words, work.sy))
+        all_lines = [ln for b in layout.blocks for ln in b.lines]
+        ink = _layer_ink(ocr, work)
+        body_words = samples_from_lines(all_lines, kinds=("body",), ink=ink)
+        font_samples.body.extend(body_words)
+        font_samples.titles.extend(samples_from_lines(all_lines, kinds=("title",), ink=ink))
+        font_samples.texts.extend(ln.text for ln in all_lines)
+        font_samples.per_page.append((body_words, work.sy))
         header_text = ""
         header_words: list[tuple[str, float]] = []
         for b in layout.blocks:
@@ -288,6 +295,14 @@ def _sample_document_model(pool, src, infos, selected, cfg: JobConfig, engine, p
         return None, font_samples, header
     model = build_document_model(samples)
     return model, font_samples, model.header
+
+
+def _layer_ink(ocr: OcrPage, work: PageImage):
+    """Máscara de tinta para re-medir las palabras de una capa OCR reutilizada
+    (sus cajas no son de tinta); None con OCR propio (sus cajas ya lo son)."""
+    if ocr.engine != "pdf-layer":
+        return None
+    return ink_mask(cv2.cvtColor(work.color(), cv2.COLOR_BGR2GRAY))
 
 
 def _document_body_size_pt(selector: FontSelector, font_samples: FontSamples) -> float | None:
@@ -712,15 +727,12 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                     body_size_pt = None
                     font_note = None
                     doc_fontset = cache.fontset
-                    if ocr.engine != "pdf-layer":
-                        page_lines = [ln for b in layout.blocks for ln in b.lines]
-                        page_words = samples_from_lines(page_lines, kinds=("body",))
-                        page_fontset, font_note = selector.page_fontset(page_words, [ln.text for ln in page_lines])
-                        cache.fontset = page_fontset
-                        page_doc_size = doc_size_pt if page_fontset is doc_fontset else None
-                        body_size_pt = _page_body_size_pt(
-                            ink_metrics_for(page_fontset), page_words, img.sy, page_doc_size
-                        )
+                    page_lines = [ln for b in layout.blocks for ln in b.lines]
+                    page_words = samples_from_lines(page_lines, kinds=("body",), ink=_layer_ink(ocr, img))
+                    page_fontset, font_note = selector.page_fontset(page_words, [ln.text for ln in page_lines])
+                    cache.fontset = page_fontset
+                    page_doc_size = doc_size_pt if page_fontset is doc_fontset else None
+                    body_size_pt = _page_body_size_pt(ink_metrics_for(page_fontset), page_words, img.sy, page_doc_size)
                     try:
                         res = rebuild_page(
                             out,

@@ -133,3 +133,35 @@ def test_layer_quality_gate_rejects_garbage_layer(tmp_path):
     assert rep.pages_image_fallback == 0
     assert "MandelaZZQ" not in text
     assert "__" not in text and "Cap" in text or "capitulo" in text.lower() or len(text) > 50
+
+
+def test_font_metric_samples_body_words_with_reused_layer(tmp_path):
+    """R4b: con capa OCR reutilizada el selector veía '0/2 palabras medibles' (las
+    cajas de la capa no son de tinta). Ahora las palabras se re-miden sobre la
+    imagen: >= 40 palabras, fuente con puntuación en el informe y tamaño medido."""
+    import re
+
+    body = "En un lugar de la Mancha de cuyo nombre no quiero acordarme vivia un hidalgo"
+    lines = [(body, 72.0, 120.0 + 18 * k, 11.0, False) for k in range(16)]
+    text_pdf = tmp_path / "t.pdf"
+    scan_pdf = tmp_path / "s.pdf"
+    layered = tmp_path / "l.pdf"
+    make_text_pdf(text_pdf, [lines, lines])
+    scanify(text_pdf, scan_pdf)
+    src = pymupdf.open(scan_pdf)
+    out = pymupdf.open()
+    out.insert_pdf(src)
+    for page in out:
+        for text, x, y, _, _ in lines:
+            # capa como la de ocrmypdf: mismo texto, posición y ancho de palabra,
+            # glifos invisibles; la altura de sus cajas es la de la fuente
+            # (ascendente-descendente), no la de la tinta
+            page.insert_text((x, y), text, render_mode=3, fontsize=11.0, fontname="tiro")
+    out.save(str(layered))
+    rep = run_job(JobConfig(input_path=layered, output_path=tmp_path / "o.pdf", workers=1, overwrite=True))
+    notes = " ".join(rep.font_notes)
+    m = re.search(r"sobre (\d+) palabras", notes)
+    assert m and int(m.group(1)) >= 40, notes
+    size = re.search(r"tamaño de cuerpo medido por métrica: ([\d.]+) pt", notes)
+    assert size and abs(float(size.group(1)) / 11.0 - 1) < 0.05, notes
+    assert any("pdf-layer" in n for r in rep.page_results for n in r.notes)
