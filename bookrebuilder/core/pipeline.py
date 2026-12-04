@@ -25,14 +25,23 @@ from .figures import detect_figures
 from .fontmatch import FontSelector, WordSample, estimate_size_px, ink_metrics_for, samples_from_lines
 from .headers import MAX_SAMPLES, MIN_SAMPLES, apply_header_model
 from .image_clean import clean_image
-from .layout import _PAGE_NUMBER_RE, _bbox_of, _estimate_baseline, build_layout, group_lines, is_suspicious_word
-from .leaders import attach_leaders, detect_leaders, erase_leaders, erase_leaders_mask
+from .layout import (
+    _PAGE_NUMBER_RE,
+    LOW_CONF_FLOOR,
+    _bbox_of,
+    _estimate_baseline,
+    build_layout,
+    group_lines,
+    is_suspicious_word,
+)
+from .leaders import attach_leaders, clip_to_leaders, detect_leaders, erase_leaders, erase_leaders_mask
 from .model import Block, FigureRegion, Line, OcrPage, PageLayout, PageResult, RawWord, Report
 from .ocr import get_engine
 from .pdf_analyzer import analyze_document, layer_quality, ocr_from_pdf_layer
 from .quality import evaluate_page, is_full_art_page
 from .rebuild import FontCache, _in_fallback, insert_art_image, insert_fallback_image, new_output_page, rebuild_page
 from .renderer import PageImage, render_page
+from .unclaimed import unclaimed_text_regions
 
 
 def _progress(progress_cb, phase: str, current: int, total: int, message: str) -> None:
@@ -546,7 +555,7 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                     model=doc_model,
                 )
                 fallback_regions: list = []
-                leader_notes: list[str] = []
+                extra_notes: list[str] = []
                 if img.leaders:
                     removed, missing = attach_leaders(layout, img.leaders)
                     dirty = _dirty_leader_numbers(layout)
@@ -561,10 +570,10 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                                     line.words = [w for w in line.words if w.cx < mid]
                                     if line.words:
                                         line.bbox = _bbox_of(line.words)
-                                leader_notes.append(
+                                extra_notes.append(
                                     "REVISAR: número de una entrada de índice ilegible; zona conservada como imagen"
                                 )
-                    leader_notes.append(
+                    extra_notes.append(
                         f"índice: {len(img.leaders)} guía(s) de puntos detectadas en la imagen, borradas antes del OCR "
                         f"y dibujadas como puntos reales"
                         + (f" ({removed} token(s) residual(es) descartados)" if removed else "")
@@ -631,6 +640,23 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                     ]
                 else:
                     figures = []
+                # palabras que se perderían en silencio (conf. ínfima o no vistas
+                # por el OCR): se conservan como recorte de imagen en su sitio
+                gray_uc = cv2.cvtColor(img.color(), cv2.COLOR_BGR2GRAY)
+                erase_leaders(gray_uc, img.leaders)
+                lost = unclaimed_text_regions(
+                    gray_uc,
+                    layout,
+                    ocr.words,
+                    LOW_CONF_FLOOR,
+                    exclude_boxes=[f.bbox for f in figures] + [r.bbox for r in layout.rules] + fallback_regions,
+                )
+                lost = clip_to_leaders(lost, img.leaders)
+                if lost:
+                    fallback_regions.extend(lost)
+                    extra_notes.append(
+                        f"{len(lost)} palabra(s) que el OCR no pudo leer conservada(s) como imagen en su sitio"
+                    )
                 action, notes = evaluate_page(ocr, w_info, cfg, layout)
                 if action == "text" and fallback_regions and _fallback_covers_page(layout, fallback_regions):
                     action = "image_fallback"
@@ -671,7 +697,7 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                         res.notes.append(font_note)
                     res.notes.extend(notes)
                     res.notes.extend(header_notes)
-                    res.notes.extend(leader_notes)
+                    res.notes.extend(extra_notes)
                     if fallback_regions:
                         res.notes.append(
                             f"{len(fallback_regions)} región(es) conservada(s) como imagen por baja confianza o cabecera dudosa"

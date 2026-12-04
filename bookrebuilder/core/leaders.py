@@ -455,3 +455,17 @@ def attach_leaders(layout, runs: list[LeaderRun]) -> tuple[int, list]:
                 ln.kind = "body"
                 ln.needs_refine = any(w.low_conf for w in ln.words)
     return removed, missing
+
+
+def clip_to_leaders(boxes: list, runs: list[LeaderRun]) -> list:
+    """Recorta cajas (p. ej. palabras conservadas como imagen) para que no se
+    metan en una guía: la guía se dibuja con puntos reales y no debe duplicarse."""
+    out = []
+    for box in boxes:
+        x0, y0, x1, y1 = box
+        for run in runs:
+            if y0 <= run.cy <= y1 and x0 < run.x0 < x1:
+                x1 = min(x1, run.x0 - 0.5 * run.pitch)
+        if x1 - x0 > 4:
+            out.append((x0, y0, x1, y1))
+    return out

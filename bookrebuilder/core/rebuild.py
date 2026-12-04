@@ -511,13 +511,25 @@ def new_output_page(out_doc: pymupdf.Document, src_page: pymupdf.Page) -> pymupd
 
 
 def _in_fallback(line: Line, regions) -> bool:
-    x0, y0, x1, y1 = line.bbox
-    for rx0, ry0, rx1, ry1 in regions:
-        ix = max(0.0, min(x1, rx1) - max(x0, rx0))
-        iy = max(0.0, min(y1, ry1) - max(y0, ry0))
-        if ix > 0 and iy > 0:
-            return True
-    return False
+    """True si la línea está conservada como imagen: sus PALABRAS quedan cubiertas
+    (más de la mitad de su área) por las regiones de fallback. Antes bastaba con
+    que la caja de la línea rozase una región, y una palabra ilegible conservada
+    como imagen se llevaba consigo el resto de la línea."""
+    if not line.words:
+        x0, y0, x1, y1 = line.bbox
+        return any(min(x1, r[2]) > max(x0, r[0]) and min(y1, r[3]) > max(y0, r[1]) for r in regions)
+    total = 0.0
+    covered = 0.0
+    for w in line.words:
+        area = max(1.0, float((w.x1 - w.x0) * (w.y1 - w.y0)))
+        total += area
+        best = 0.0
+        for rx0, ry0, rx1, ry1 in regions:
+            ix = max(0.0, min(w.x1, rx1) - max(w.x0, rx0))
+            iy = max(0.0, min(w.y1, ry1) - max(w.y0, ry0))
+            best = max(best, ix * iy)
+        covered += min(best, area)
+    return covered > 0.5 * total
 
 
 def _embed_fallback_regions(page: pymupdf.Page, img: PageImage, regions, image_quality: int) -> int:
