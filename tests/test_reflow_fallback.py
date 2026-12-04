@@ -51,3 +51,21 @@ def test_unfittable_reflow_falls_back_to_per_line_placement():
     page = out[0]
     extracted = [w[4] for w in page.get_text("words")]
     assert "palabra" in extracted and "rota" in extracted
+
+
+def test_too_many_fallback_regions_means_full_page_image():
+    """Anti-parcheo (p3 de la prueba 14: 10 recortes entre el texto vectorial)."""
+    from bookrebuilder.core.model import Block, Line, PageLayout, RawWord
+    from bookrebuilder.core.pipeline import MAX_PATCH_REGIONS, _too_patched
+
+    lines = [
+        Line(words=[RawWord("palabra", 100, y, 900, y + 40, 90)], bbox=(100, y, 900, y + 40))
+        for y in range(100, 1500, 60)
+    ]
+    layout = PageLayout(blocks=[Block(lines=lines, bbox=(100, 100, 900, 1500))], img_w=1000, img_h=1600)
+    few = [(100, 100, 140, 140)] * 3
+    assert _too_patched(layout, few) is None
+    many = [(100, y, 140, y + 40) for y in range(100, 100 + 60 * MAX_PATCH_REGIONS, 60)]
+    assert _too_patched(layout, many) is not None
+    big = [(100, 100, 900, 700)]  # pocas regiones pero sobre buena parte del texto
+    assert _too_patched(layout, big) is not None

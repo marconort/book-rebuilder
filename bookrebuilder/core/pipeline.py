@@ -424,6 +424,30 @@ def _fallback_covers_page(layout: PageLayout, fallback_regions: list) -> bool:
     return n_fb / total > 0.9
 
 
+MAX_PATCH_REGIONS = 10
+MAX_PATCH_AREA = 0.25
+
+
+def _too_patched(layout: PageLayout, fallback_regions: list) -> str | None:
+    """Anti-parcheo: una página que necesita muchas regiones de fallback no es
+    reconstruible línea a línea y saldría como mosaico de texto y recortes (p3
+    de la prueba 14: 10 recortes). Devuelve el motivo si hay >= MAX_PATCH_REGIONS
+    regiones o cubren >= MAX_PATCH_AREA del área de texto; None si no."""
+    if not fallback_regions:
+        return None
+    if len(fallback_regions) >= MAX_PATCH_REGIONS:
+        return f"{len(fallback_regions)} regiones de fallback"
+    text_area = sum(
+        (ln.bbox[2] - ln.bbox[0]) * (ln.bbox[3] - ln.bbox[1]) for b in layout.blocks for ln in b.lines if ln.words
+    )
+    if text_area <= 0:
+        return None
+    patched = sum(max(0.0, r[2] - r[0]) * max(0.0, r[3] - r[1]) for r in fallback_regions)
+    if patched / text_area >= MAX_PATCH_AREA:
+        return f"regiones de fallback sobre el {100 * patched / text_area:.0f} % del texto"
+    return None
+
+
 class JobCancelled(Exception):
     """El trabajo se canceló a petición del usuario (GUI); no se escribe salida."""
 
@@ -662,6 +686,12 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                     action = "image_fallback"
                     notes = notes + [
                         "REVISAR: >90 % de las líneas cayó en fallback de región; página conservada como imagen completa"
+                    ]
+                elif action == "text" and (why := _too_patched(layout, fallback_regions)):
+                    action = "image_fallback"
+                    notes = notes + [
+                        f"REVISAR: {why}: la página no es reconstruible línea a línea; "
+                        "conservada como imagen completa en lugar de un mosaico"
                     ]
 
                 _progress(progress_cb, "reconstrucción", page_no, total, f"Reconstruyendo página {page_no}/{total}")
