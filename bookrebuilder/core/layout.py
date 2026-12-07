@@ -38,7 +38,8 @@ _ITALIC_WORD_THETA = 0.10  # cursiva incrustada en línea recta (D10): rectas mi
 _ITALIC_WORD_REL = 0.05
 _ITALIC_WORD_MIN_H = 8
 _ITALIC_WORD_MIN_LEN = 3
-_ITALIC_SHORT_LEN = 2  # 'No' de "No logo": solo junto a otra palabra en cursiva
+_ITALIC_SHORT_LEN = 2
+_UPRIGHT_MAX = 0.02  # palabra recta dentro de una línea en cursiva (medido: 0,00 exacto)  # 'No' de "No logo": solo junto a otra palabra en cursiva
 _ITALIC_MIN_WORD_H = 5
 FOOTNOTE_ZONE_FRAC = 0.80
 _FOOTNOTE_SIZE_RATIO = 0.9
@@ -253,13 +254,18 @@ def _line_slant(binary: np.ndarray, bbox) -> float | None:
 
 
 def mark_italic(lines: list[Line], binary: np.ndarray | None) -> None:
-    """Marca cursiva SOLO a nivel de línea y con EVIDENCIA FUERTE: sesgo por
-    proyección vertical (theta) >= max(0,15, mediana de página + 0,10). Medido:
-    texto recto da theta ~ 0 (±0,05) incluso con acentos; la cursiva real da
-    ~0,2-0,3; el método de borde izquierdo daba falsas cursivas hasta -1,1 en
-    libros con acentos (Vidal). La detección por palabra sigue DESACTIVADA (el
-    slant por palabra está invertido, auditoría PR #2). Limitación conocida:
-    las cursivas incrustadas en un párrafo recto quedan como redonda."""
+    """Cursiva por proyección vertical sobre la TINTA (``binary`` debe ser la
+    máscara de tinta real; el halo de ``clean_image`` falseaba la medida).
+
+    1. Línea: theta >= max(0,15, mediana de página + 0,10) -> línea en cursiva
+       (salvo versales). Recto ~0; cursiva real 0,2-0,3.
+    2. En una línea en cursiva, la palabra que mide recta (<= ``_UPRIGHT_MAX``)
+       vuelve a redonda: 'Night Draws Near, de Anthony Shadid; Imperial Life'
+       medía 0,20 / 0,00 / 0,25 palabra a palabra.
+    3. En una línea recta, cursiva incrustada por palabra (umbral relativo a la
+       línea; cortas de 2 letras solo junto a otra cursiva).
+    La inclinación medida queda en ``RawWord.slant`` (evidencia para la puerta
+    de estilos de salida)."""
     if binary is None:
         return
     line_thetas: dict[int, float] = {}
@@ -281,6 +287,14 @@ def mark_italic(lines: list[Line], binary: np.ndarray | None) -> None:
         ln.italic = True
         for w in ln.words:
             w.italic = True
+            if len(w.text.strip()) >= _ITALIC_SHORT_LEN and w.h >= _ITALIC_WORD_MIN_H:
+                w.slant = _line_slant(binary, (w.x0, w.y0, w.x1, w.y1))
+        # solo con CONTRASTE dentro de la línea (otras palabras sí miden cursiva):
+        # si la medida por palabra falla para todas, la línea sigue en cursiva
+        if any(w.slant is not None and w.slant >= theta_threshold for w in ln.words):
+            for w in ln.words:
+                if w.slant is not None and w.slant <= _UPRIGHT_MAX:
+                    w.italic = False
     # cursiva incrustada en línea recta (D10): por palabra con la MISMA proyección,
     # umbral relativo al de la línea (medido en vidal: palabra cursiva 0,20, resto 0,00)
     for ln in lines:
@@ -294,6 +308,7 @@ def mark_italic(lines: list[Line], binary: np.ndarray | None) -> None:
                 thetas.append(None)
                 continue
             wt = _line_slant(binary, (w.x0, w.y0, w.x1, w.y1))
+            w.slant = wt
             thetas.append(wt)
             if wt is not None and wt >= word_thr and len(w.text.strip()) >= _ITALIC_WORD_MIN_LEN:
                 w.italic = True

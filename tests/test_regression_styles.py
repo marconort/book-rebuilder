@@ -192,3 +192,56 @@ def test_short_word_italic_needs_own_slant_and_italic_neighbour(monkeypatch):
     got = {w.text: w.italic for w in words}
     assert got["No"] and got["logo"] and got["Guardian"]
     assert not got["yo"] and not got["al"] and not got["desde"]
+
+
+def test_upright_words_inside_italic_line_go_back_to_roman(monkeypatch):
+    """p7 del extracto: 'Night Draws Near, de Anthony Shadid; Imperial Life' es una
+    línea con inclinación global de cursiva, pero 'de Anthony Shadid;' mide 0,00
+    palabra a palabra: vuelven a redonda (solo si otras palabras de la línea sí
+    miden cursiva; sin contraste, la línea entera sigue en cursiva)."""
+    from bookrebuilder.core import layout as L
+
+    slants = {"Night": 0.2, "Near,": 0.2, "de": 0.0, "Anthony": 0.0, "Shadid;": 0.0, "Imperial": 0.25}
+    texts = list(slants)
+    words = [RawWord(t, 100 + 150 * k, 100, 230 + 150 * k, 140, 95) for k, t in enumerate(texts)]
+    by_x = {w.x0: w.text for w in words}
+    line = Line(words=words, bbox=(100, 100, 1100, 140))
+    plain = [
+        Line(words=[RawWord("recto", 100, 200 + 60 * k, 230, 240 + 60 * k, 95)], bbox=(100, 0, 1050, 1))
+        for k in range(3)
+    ]
+
+    def fake(_b, bb):
+        if bb == line.bbox:
+            return 0.25
+        if bb[2] - bb[0] > 900:
+            return 0.0  # líneas rectas de la página
+        return slants.get(by_x.get(bb[0]), 0.0)
+
+    monkeypatch.setattr(L, "_line_slant", fake)
+    L.mark_italic([line, *plain], np.zeros((10, 10), np.uint8))
+    got = {w.text: w.italic for w in words}
+    assert got["Night"] and got["Near,"] and got["Imperial"]
+    assert not got["de"] and not got["Anthony"] and not got["Shadid;"]
+
+
+def test_style_gate_drops_weakest_evidence_first():
+    """Con más tramos que el umbral se quitan los de menor evidencia, no los
+    últimos de la página (las cursivas reales del final de p7 se perdían)."""
+    from bookrebuilder.core.config import JobConfig
+    from bookrebuilder.core.model import Block, PageLayout
+    from bookrebuilder.core.quality import repair_output_gates
+
+    lines = []
+    for k in range(6):
+        strong = k >= 3  # los tramos fuertes están al FINAL de la página
+        w = RawWord(f"titulo{k}", 100, 100 + 60 * k, 300, 140 + 60 * k, 95, italic=True, slant=0.3 if strong else 0.11)
+        lines.append(Line(words=[w, RawWord("texto", 320, 100 + 60 * k, 500, 140 + 60 * k, 95)], bbox=(100, 0, 500, 1)))
+    layout = PageLayout(blocks=[Block(lines=lines, bbox=(0, 0, 1, 1))], img_w=1000, img_h=2000)
+    from pathlib import Path
+
+    cfg = JobConfig(input_path=Path("x.pdf"))
+    cfg.out_max_styled_words = 3
+    repair_output_gates(layout, cfg)
+    kept = [ln.words[0].italic for ln in lines]
+    assert kept == [False, False, False, True, True, True]

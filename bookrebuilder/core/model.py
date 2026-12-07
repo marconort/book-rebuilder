@@ -23,6 +23,7 @@ class RawWord:
     bold: bool = False
     italic: bool = False
     low_conf: bool = False
+    slant: float | None = None  # inclinación medida sobre la tinta (evidencia de cursiva)
 
     @property
     def w(self) -> int:

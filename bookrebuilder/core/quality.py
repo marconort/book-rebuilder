@@ -58,6 +58,26 @@ def _token_multiset_ratio(ref: list[str], out: list[str]) -> float:
     return matched / len(ref)
 
 
+def _styled_runs(layout: PageLayout) -> list:
+    """(evidencia, palabras) de cada tramo con estilo del cuerpo/títulos. La
+    evidencia es la inclinación máxima medida en el tramo (0 si no hay medida,
+    p. ej. negritas)."""
+    runs = []
+    for b in layout.blocks:
+        for ln in b.lines:
+            if ln.kind not in ("body", "title"):
+                continue
+            cur: list = []
+            for w in [*ln.words, None]:
+                if w is not None and (w.bold or w.italic):
+                    cur.append(w)
+                    continue
+                if cur:
+                    runs.append((max((x.slant or 0.0) for x in cur), cur))
+                    cur = []
+    return runs
+
+
 def _styled_span_count(layout: PageLayout) -> int:
     """Número de tramos con estilo (negrita/cursiva) en líneas de cuerpo/título,
     contando RUNS de palabras consecutivas con estilo (igual que los spans que
@@ -107,8 +127,9 @@ def repair_output_gates(layout: PageLayout, cfg: JobConfig) -> list[str]:
     - Barras fuera de la zona de notas: se retiran del layout (una barra no
       confirmada en zona de notas es una barra fabricada; nunca se dibuja).
     - Estilos de cuerpo/título por encima del umbral: se conservan los
-      primeros ``out_max_styled_words`` runs con estilo y se quitan los demás
-      (un estilo falso es peor que ningún estilo; cabeceras/pies no se tocan).
+      ``out_max_styled_words`` runs de evidencia más fuerte y se quitan los
+      demás (un estilo falso es peor que ningún estilo; cabeceras/pies no se
+      tocan).
     El fallo de similitud de tokens no es reparable aquí (viene del OCR y del
     refinado); solo se anota.
     """
@@ -123,23 +144,17 @@ def repair_output_gates(layout: PageLayout, cfg: JobConfig) -> list[str]:
         )
     styled = _styled_span_count(layout)
     if styled > cfg.out_max_styled_words:
-        budget = cfg.out_max_styled_words
-        for b in layout.blocks:
-            for ln in b.lines:
-                if ln.kind not in ("body", "title"):
-                    continue
-                prev_styled = False
-                for w in ln.words:
-                    is_styled = w.bold or w.italic
-                    if is_styled and not prev_styled:
-                        budget -= 1
-                    if is_styled and budget < 0:
-                        w.bold = False
-                        w.italic = False
-                    prev_styled = is_styled
+        runs = _styled_runs(layout)
+        # se quitan primero los tramos con MENOS evidencia (inclinación medida
+        # más baja; negritas sin medida al principio), no los últimos de la página
+        runs.sort(key=lambda r: r[0])
+        for _, words in runs[: max(0, len(runs) - cfg.out_max_styled_words)]:
+            for w in words:
+                w.bold = False
+                w.italic = False
         notes.append(
             f"REVISAR: {styled} spans con estilo en el cuerpo superaban el umbral "
-            f"{cfg.out_max_styled_words}; se conservan {cfg.out_max_styled_words} y se quitan los estilos dudosos"
+            f"{cfg.out_max_styled_words}; se conservan los {cfg.out_max_styled_words} de evidencia más fuerte"
         )
     return notes
 
