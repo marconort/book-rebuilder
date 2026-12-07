@@ -312,6 +312,16 @@ Implementado y verificado (32 tests en verde, `ruff` limpio):
   imagen invertida + adaptiveThreshold INV). Negrita/filetes aún sobre el halo.
 - Métrica de fuente también con capa reutilizada (re-medida sobre la imagen).
 
+### Iteración pruebas 18+ (ver `DECISIONES.md`, primera sección)
+
+- Un solo flujo de contenido por página construida + `use_objstms`: klein-ocr se reduce un 80 % (antes 41 %).
+- Cursiva: palabras rectas dentro de una línea cursiva vuelven a redonda; la
+  puerta de 20 estilos conserva los de mayor inclinación medida.
+- PDF de capas (MRC, Internet Archive): la imagen embebida solo se usa si es la
+  única de la página y sin máscara; si no, se renderiza (antes se OCReaba el
+  fondo sin texto). Pendiente: confirmar con `vidal-extracto.pdf` que también
+  arregla el tamaño de letra excesivo con capa reutilizada.
+
 Pendiente (orden recomendado):
 
 1. **Negrita de líneas enteras** (títulos/cabeceras salen en redonda): la regla de doble contraste

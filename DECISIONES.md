@@ -1,7 +1,53 @@
 # DECISIONES.md
 
-- **Iteración pruebas 16/17** (índice D14, cabeceras, cursiva, capa): primera sección.
+- **Iteración pruebas 18+** (peso, cursivas de p7, PDF de capas de Internet Archive): primera sección.
+- **Iteración pruebas 16/17** (índice D14, cabeceras, cursiva, capa): segunda sección.
 - **Sesión v0.2.0** (fuente por métrica, GUI, subset): más abajo.
+
+---
+
+# Iteración pruebas 18+ — salidas vidal/naomi/klein del usuario
+
+Tres commits, cada uno con su test. Suite: 137 → **141 pasan**, 1 omitido.
+
+## 1. Peso de la salida (`ddde24b`)
+
+Cada `insert_text` añadía un flujo de contenido nuevo a la página. Antes de
+`subset_fonts`, las páginas construidas se unen en un único flujo con
+`clean_contents()`, y se guarda con `use_objstms=1`. El render no cambia
+(medido píxel a píxel). La reducción de klein-ocr pasa del 41 % al **80 %**.
+Las páginas copiadas tal cual no se tocan.
+
+## 2. Cursivas de naomi p7 (`f72533d`)
+
+Las 30 cursivas de p7 son títulos de libros reales. El tope de 20 estilos
+(el mismo que usa `verificar_salida`) se mantiene, pero mejora la precisión
+de dos formas:
+- **Palabras rectas en una línea cursiva:** cada palabra guarda su
+  inclinación medida (`RawWord.slant`). Si la línea tiene palabras claramente
+  inclinadas, las que miden ≤ 0,02 vuelven a redonda (por ejemplo
+  «de Anthony Shadid» tras un título).
+- **Recorte por evidencia:** la puerta ya no recorta por orden de aparición.
+  Conserva los tramos con más inclinación medida y quita los más débiles.
+
+Medido: naomi `verificar_salida` sin fallos; p7 18 estilos.
+
+## 3. PDF de capas (MRC) de Internet Archive (`726ca5d`)
+
+En `vidal-extracto.pdf` cada página pinta un fondo JPX borroso del que se
+ha borrado el texto y, encima, una imagen con máscara con las letras.
+`_largest_covering_image` cogía solo la mayor, es decir, el fondo:
+- con `never` daba OCR con confianza 25 y páginas de respaldo emborronadas (reconstruido5);
+- con la capa reutilizada daba recortes de región deformados (bis/reconstruido3).
+
+Ahora la imagen embebida solo se usa si es **la única dibujada y no tiene
+máscara**. En cualquier otro caso la página se renderiza entera. Es el
+criterio conservador: renderizar siempre es correcto, solo cuesta algo más.
+
+**Hipótesis por confirmar:** el tamaño de letra excesivo de vidal-bis
+(12,96 pt, ajuste de fuente 0,625) seguramente tiene la misma causa. La
+re-medición métrica de R4b medía la «tinta» sobre el fondo sin texto. Hay que
+verificarlo con `vidal-extracto.pdf`, que no estaba disponible en esta sesión.
 
 ---
 
