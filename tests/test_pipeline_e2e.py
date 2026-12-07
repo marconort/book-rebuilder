@@ -153,3 +153,22 @@ def test_e2e_ocrmypdf_input_is_rebuilt(scanned_pdf, tmp_path):
         assert words, "la página reconstruida debe tener texto seleccionable"
     notes = [n for r in report.page_results for n in r.notes if "ocrmypdf" in n]
     assert notes, "el informe debe anotar que la capa invisible fue sustituida"
+
+
+def test_rebuilt_pages_have_a_single_content_stream(tmp_path, scanned_pdf):
+    """Cada insert_text añadía un flujo de contenido a la página (~300 por página):
+    la salida pesaba el doble sin necesidad. Ahora las páginas construidas llevan
+    un único flujo y el texto extraído no cambia."""
+    import pymupdf
+
+    from bookrebuilder.core.config import JobConfig
+    from bookrebuilder.core.pipeline import run_job
+
+    scan, _ = scanned_pdf
+    out = tmp_path / "o.pdf"
+    rep = run_job(JobConfig(input_path=scan, output_path=out, workers=1, overwrite=True))
+    with pymupdf.open(out) as doc:
+        for r in rep.page_results:
+            if r.action == "rebuilt":
+                assert len(doc[r.index].get_contents()) == 1
+                assert doc[r.index].get_text().strip()

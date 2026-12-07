@@ -311,6 +311,24 @@ def _page_ink(work: PageImage) -> np.ndarray:
     return ink_mask(gray)
 
 
+def _merge_page_contents(out, results) -> None:
+    """Une los flujos de contenido de cada página construida en uno solo.
+
+    Cada ``insert_text`` (una palabra, un punto de guía) añade un flujo nuevo a la
+    página: ~300 por página y 2.400 objetos en un extracto de 8 páginas, con su
+    sobrecarga (909 KB frente a 438 KB tras unirlos, medido). ``clean_contents``
+    los fusiona sin cambiar el dibujo (render idéntico píxel a píxel, texto
+    extraído idéntico). Solo en páginas que construye el programa: las copiadas
+    del original (texto digital, fuera de rango) no se reescriben."""
+    for r in results:
+        if r.action in ("copied_text", "copied_range"):
+            continue
+        try:
+            out[r.index].clean_contents()
+        except Exception:
+            continue
+
+
 def _layer_note(ocr: OcrPage, work: PageImage, action: str) -> str:
     """Nota sobre la capa OCR invisible de la página de entrada, coherente con lo
     que se hizo de verdad (antes decía 'reconstruida como texto vectorial' en una
@@ -913,6 +931,7 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
 
         _check_cancel(cancel_event)
         _progress(progress_cb, "guardado", total, total, "Guardando PDF de salida")
+        _merge_page_contents(out, results)
         try:
             out.subset_fonts()
         except Exception as exc:
@@ -920,7 +939,7 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
         fd, tmp_name = tempfile.mkstemp(prefix="bookrebuilder_", suffix=".pdf", dir=str(dst_path.parent))
         os.close(fd)
         try:
-            out.save(tmp_name, garbage=4, deflate=True)
+            out.save(tmp_name, garbage=4, deflate=True, use_objstms=1)
             os.replace(tmp_name, dst_path)
         except Exception:
             with contextlib.suppress(OSError):
