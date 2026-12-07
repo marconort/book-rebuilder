@@ -77,10 +77,29 @@ class PageImage:
 
 
 def _largest_covering_image(doc: pymupdf.Document, page: pymupdf.Page):
-    """Devuelve (xref, rect, raw_bytes) de la imagen que más cubre la página."""
+    """Devuelve (xref, rect, raw_bytes) de la imagen que más cubre la página.
+
+    Solo cuando esa imagen ES la página: una única imagen dibujada, sin
+    máscara. Los PDF de capas (MRC, p. ej. Internet Archive) pintan un fondo
+    borroso del que se ha borrado el texto y encima una máscara con las
+    letras; tomar solo la imagen mayor daría el fondo sin texto. En esos
+    casos se devuelve None y la página se renderiza entera.
+    """
+    images = page.get_images(full=True)
+    placements = 0
+    for img in images:
+        xref, smask = img[0], img[1]
+        if smask or doc.xref_get_key(xref, "Mask")[0] != "null" or doc.xref_get_key(xref, "ImageMask")[1] == "true":
+            return None
+        try:
+            placements += len(page.get_image_rects(xref))
+        except Exception:
+            return None
+    if placements != 1:
+        return None
     best = None
     best_area = 0.0
-    for img in page.get_images(full=True):
+    for img in images:
         xref = img[0]
         try:
             rects = page.get_image_rects(xref)
