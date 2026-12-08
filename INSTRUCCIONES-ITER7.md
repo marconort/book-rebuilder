@@ -1,0 +1,71 @@
+# INSTRUCCIONES — iteración 7 (tras la auditoría externa de las pruebas D16)
+
+**Para:** sesión Constructor · **Base:** rama `vibe/bookrebuilder-pruebas16-17-fe9118` (HEAD actual) ·
+**Referencias:** `AGENTS.md`, `instrucciones.md`, `EVALUACION_EXTERNA.md` (PR #2, §1-§10)
+**Reglas de siempre:** un fix por commit con su test; suite + `ruff check` + `ruff format --check` en verde antes de cada push; no romper lo verde (portadas D15, drag&drop GUI, ocrmypdf, D14, regresión de estilos/tokens, `test_docmodel_e2e`); criterio conservador ante la duda.
+
+## Verificado en verde (no lo rompas)
+
+1. **D14 índice**: guías de puntos detectadas en imagen, borradas antes del OCR, dibujadas como puntos reales; números anclados. El Klein sin capa reduce ahora **92 %** (antes 85 %) con el índice funcional.
+2. **D16 rehusar capa + re-OCR con idioma correcto funciona**: sobre el Vidal (francés, años 20, capa previa de origen), el rechazo de capa y re-OCR con `-l fra` produce **1.567 palabras, fuente por métrica con puntuación 0,155** (antes 0,625), 4/4 páginas, −86 % y ninguna revisión pendiente. La decisión por página está anotada en el informe.
+3. **Reparación de cabeceras cuando la plantilla es correcta**: `'12 La doctrina del sboct' -> '12 La doctrina del shock'` sigue funcionando.
+4. Limpieza de cabecera con dígitos intactos en la mejor ejecución (`'Agradecimientos 17'`).
+
+## Defectos medidos en esta ronda — corregir en este orden
+
+### R1 (crítico) — La reparación de cabeceras CORROMPE cabeceras correctas
+
+Medido sobre el Klein sin capa:
+
+- reconstruido2 p8: `'18 La doctrina del shock'` (**correcta**) → reparada a `'18 La doctrina del shocé'`.
+- reconstruido2 p6: `'16 La doctrina del shore'` → `'16 La doctrina del shocé'` (el "shocé" no existe en el libro).
+- reconstruido3 p8: `'18 La doctrina del shock'` (correcta) → `'18 Lu doctnna del shock'`.
+- reconstruido3 p3: `'12 La doctrina del shbocé'` → `'12 Lu doctnna del shock'` ("Lu doctnna" no existe en NINGUNA cabecera real).
+
+La plantilla se está aprendiendo de cabeceras garbled y luego "repara" cabeceras buenas hacia la plantilla mala, e incluso fabrica tokens intermedios inexistentes.
+
+**Fix obligatorio:**
+1. **Jamás reparar una cabecera que ya casa con la plantilla confirmada** (tras normalizar el número). Si la distancia de edición con la plantilla es 0-1, no hay nada que reparar.
+2. La reparación **solo puede producir tokens que existan en las cabeceras confirmadas** de la sección ("Lu", "doctnna" → prohibidos de entrada).
+3. Plantilla de sección = solo cabeceras **confirmadas** (≥2 páginas coincidentes tras normalizar el número). Si no hay quórum, no hay plantilla, y una cabecera dudosa va a imagen (como ya hace el Vidal).
+4. Sanidad post-reparación: si el resultado no casa con la plantilla confirmada, no se acepta; se conserva la imagen de la región.
+5. Test de regresión: cabecera correcta que coincide con plantilla → se deja tal cual; cabecera garbled → se repara SOLO con tokens de la plantilla; tokens ajenos → rechazo.
+
+### R2 (crítico) — Reducción negativa: el archivo de salida crece un 130 %
+
+`vidal-extracto-reconstruido2`: origen 0,43 MB → salida 0,99 MB (**−130 %**). Causa medida: **24 recortes de región que suman ~920 KB** (5-8 por página, ~230 KB/página de recortes sobre un escaneo que cuesta ~100 KB/página entera). Hipótesis más probable: los recortes se toman de un render reescalado (p. ej. al eliminar la capa o al re-renderizar la página al dpi de trabajo) y se JPEG-codifican sin devolverlos a la resolución de la fuente.
+
+**Fix obligatorio:**
+1. Un recorte de región **nunca puede salir a más dpi que la imagen fuente de la página**; downsampling obligatorio al dpi nativo del escaneo.
+2. Presupuesto: la suma de recortes de una página no puede superar una fracción (p. ej. 50 %) del peso que esa página tiene en el original; si lo supera, la página entera va a imagen completa.
+3. Alarma global: si `dst_bytes > src_bytes`, el informe debe explicarlo (qué páginas y por qué) — nunca un −130 % silencioso.
+4. Test: escaneo de baja resolución con capa → salida estrictamente menor que la entrada; recortes ≤ dpi fuente.
+
+### R3 (alto) — La limpieza de cabecera pierde dígitos y conserva basura
+
+reconstruido/2 del Klein, p7: la limpieza dejó `'Agradecimientos .-.'` — el **17 desapareció** y quedaron tokens de pura puntuación. La misma página en reconstruido3 salió `'Agradecimientos 17'` (correcto): la limpieza es inestable entre ejecuciones.
+
+**Fix:** la limpieza conserva SIEMPRE los dígitos (regla que ya existe en el saneado); los tokens compuestos solo de puntuación se eliminan; si tras limpiar quedan menos dígitos que en el original, la limpieza se rechaza. Test con la cabecera `Agradecimientos .-.17` → `Agradecimientos 17`.
+
+### R4 (alto) — El informe no anota el idioma detectado (D16.2 incompleto)
+
+Ninguno de los 6 informes menciona el idioma detectado ni el modelo usado en el re-OCR, pese a que el re-OCR del Vidal funcionó (francés). El informe debe decir, por documento: **"idioma detectado: fra (puntuación X sobre Y; capa usada para la detección / mini-OCR)"** y qué modelo se pasó a tesseract/ocrmypdf. Sin esa línea, la detección es inverificable y el usuario no puede distinguir un re-OCR bueno de una casualidad.
+
+### R5 (medio) — Confianza 100,0 falsa con motor ocrmypdf
+
+reconstruido/2 del Klein muestran **confianza media 100,0 con cabeceras garbled** ('doctnna', 'shocé'): ocrmypdf no reporta confianza real y el 100,0 uniforme hace creer a puertas y usuario que todo está perfecto. El informe debe decir "confianza no disponible (motor ocrmypdf)" y **ninguna puerta de calidad puede basarse en esa confianza**; las puertas del ocrmypdf son las geométricas/de plantilla/tokens, no la confiana numérica.
+
+### R6 (medio) — Verificación pendiente
+
+Confirma el estado de `test_docmodel_e2e` (la regresión `Cabecera5` del informe anterior: espacio entre spans contiguos). Si sigue roja, va ANTES que todo lo demás: bloquea el merge de la rama.
+
+## Criterios de aceptación de la iteración (los medirá la evaluación externa)
+
+1. Klein sin capa: cabeceras pares `16/18 La doctrina del shock` **idénticas a las confirmadas**; ninguna cabecera correcta alterada; `'Agradecimientos 17'` estable entre ejecuciones.
+2. Vidal con capa: salida estrictamente menor que 0,43 MB; recortes ≤ dpi fuente; informe con idioma detectado y decisión por página.
+3. Los 6 casos de la batería de capa: Klein con/sin capa, Naomi con capa buena, Vidal capa buena/rota/sin capa — informe siempre dice qué fuente de texto se usó por página y por qué.
+4. Suite completa en verde, incluido `test_docmodel_e2e` y los tests de reparación de cabeceras nuevos.
+
+## Entregables
+
+Las 6 salidas regeneradas con los fixes (nómbralas `*-iter7.pdf`) + un commit por defect con su test + `DECISIONES.md` actualizado con qué se tocó y por qué en cada punto R1-R6.
