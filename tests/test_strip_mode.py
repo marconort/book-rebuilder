@@ -87,11 +87,16 @@ def test_solo_capa_ocr_estructura(scan_pdf, tmp_path):
     for i in range(4):
         assert abs(doc[i].rect.width - W) < 0.5 and abs(doc[i].rect.height - H) < 0.5
 
-    # p2: sin imagen de página, texto OCR presente
+    # p2: sin imagen de página, texto OCR presente Y VISIBLE (píxeles negros al renderizar)
     p2 = doc[1]
     assert _fullpage_images(p2) == 0
     words = p2.get_text("words")
     assert len(words) >= 30 and any(w[4] == "parrafo" for w in words)
+    import numpy as np
+
+    pix = p2.get_pixmap(dpi=100, colorspace=pymupdf.csGRAY)
+    arr = np.frombuffer(pix.samples, np.uint8)
+    assert (arr < 128).mean() > 0.005, "el texto debe ser visible (render_mode=0), no invisible"
 
     # p3: ilustración como recorte (imagen pequeña) + texto
     p3 = doc[2]

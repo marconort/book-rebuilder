@@ -142,8 +142,9 @@ def run_strip_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report
             # página nueva: fondo blanco + capa OCR invisible reproducida tal cual
             # (insert_pdf + delete_image no es fiable en pymupdf 2.x)
             npage = out.new_page(width=page.rect.width, height=page.rect.height)
-            # capa OCR reproducida PALABRA a palabra (espacio final real: la extracción
-            # no suelda tokens) en sus coordenadas originales
+            # texto VISIBLE (render_mode=0, negro, serif) palabra a palabra con espacio
+            # final real (la extracción no suelda tokens) en sus coordenadas originales;
+            # antes se usaba render_mode=3 (capa invisible) y la página salía en blanco
             for w in layer.words:
                 if not w.text.strip():
                     continue
@@ -152,8 +153,8 @@ def run_strip_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report
                     (work.x_pt(w.x0), work.y_pt(w.y1)),
                     w.text + " ",
                     fontsize=fs,
-                    fontname="helv",
-                    render_mode=3,
+                    fontname="tiro",
+                    render_mode=0,
                     color=(0, 0, 0),
                 )
             color = work.color()
