@@ -165,6 +165,7 @@ class Report:
     dst_bytes: int = 0
     duration_s: float = 0.0
     font_notes: list[str] = field(default_factory=list)
+    meta_notes: list[str] = field(default_factory=list)
 
     @property
     def reduction_pct(self) -> float:
@@ -192,6 +193,9 @@ class Report:
         if self.font_notes:
             lines.append("  Tipografía:")
             lines.extend(f"    - {n}" for n in self.font_notes)
+        if self.meta_notes:
+            lines.append("  Metadatos:")
+            lines.extend(f"    - {n}" for n in self.meta_notes)
         return "\n".join(lines)
 
     def detail_text(self) -> str:

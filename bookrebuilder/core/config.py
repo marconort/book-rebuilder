@@ -114,6 +114,10 @@ class JobConfig:
     reuse_ocr_layer: str = "auto"
     ocr_layer_min_quality: float = 0.80
     extra_font_dirs: tuple[Path, ...] = ()
+    meta_title: str | None = None
+    meta_author: str | None = None
+    meta_subject: str | None = None
+    meta_keywords: str | None = None
     overwrite: bool = False
     keep_temp: bool = False
 

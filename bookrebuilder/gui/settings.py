@@ -100,6 +100,15 @@ class SettingsPanel(QWidget):
         self.layer_quality.setSingleStep(0.05)
         self.layer_quality.setValue(0.80)
 
+        self.meta_title = QLineEdit()
+        self.meta_title.setPlaceholderText("Título del ejemplar…")
+        self.meta_author = QLineEdit()
+        self.meta_author.setPlaceholderText("Autor(es)…")
+        self.meta_subject = QLineEdit()
+        self.meta_subject.setPlaceholderText("Tema; convención: editorial, año (p. ej. 'Paidós, 2007')")
+        self.meta_keywords = QLineEdit()
+        self.meta_keywords.setPlaceholderText("Palabras clave separadas por comas…")
+
         ocr_box = QGroupBox("OCR")
         f = QFormLayout(ocr_box)
         f.addRow("Idioma", self.language)
@@ -123,6 +132,13 @@ class SettingsPanel(QWidget):
         f.addRow(self.keep_figures)
         f.addRow(self.keep_dubious)
 
+        meta_box = QGroupBox("Metadatos del ejemplar")
+        f = QFormLayout(meta_box)
+        f.addRow("Título", self.meta_title)
+        f.addRow("Autor", self.meta_author)
+        f.addRow("Tema (editorial, año)", self.meta_subject)
+        f.addRow("Palabras clave", self.meta_keywords)
+
         th_box = QGroupBox("Umbrales de calidad")
         f = QFormLayout(th_box)
         f.addRow("Confianza mínima por palabra", self.min_conf)
@@ -130,7 +146,7 @@ class SettingsPanel(QWidget):
         f.addRow("Calidad mínima de capa OCR", self.layer_quality)
 
         lay = QVBoxLayout(self)
-        for box in (ocr_box, font_box, rb_box, th_box):
+        for box in (ocr_box, font_box, rb_box, meta_box, th_box):
             lay.addWidget(box)
         lay.addStretch(1)
         self.keep_figures.toggled.connect(self.keep_dubious.setEnabled)
@@ -168,4 +184,8 @@ class SettingsPanel(QWidget):
             ocr_layer_min_quality=self.layer_quality.value(),
             workers=self.workers.value(),
             overwrite=True,
+            meta_title=self.meta_title.text().strip() or None,
+            meta_author=self.meta_author.text().strip() or None,
+            meta_subject=self.meta_subject.text().strip() or None,
+            meta_keywords=self.meta_keywords.text().strip() or None,
         )

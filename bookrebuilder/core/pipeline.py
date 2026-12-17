@@ -647,7 +647,28 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
     prev_mupdf_errors = pymupdf.TOOLS.mupdf_display_errors()
     pymupdf.TOOLS.mupdf_display_errors(False)
     try:
-        out.set_metadata({k: v for k, v in (src.metadata or {}).items() if v})
+        # Metadatos del ejemplar (R-META): lo aportado por el usuario manda;
+        # el resto se hereda del original; nunca se inventa nada.
+        meta = {k: v for k, v in (src.metadata or {}).items() if v}
+        for key, value in (
+            ("title", cfg.meta_title),
+            ("author", cfg.meta_author),
+            ("subject", cfg.meta_subject),
+            ("keywords", cfg.meta_keywords),
+        ):
+            if value:
+                meta[key] = value
+        out.set_metadata(meta)
+        meta_applied = [
+            k
+            for k, v in (
+                ("título", cfg.meta_title),
+                ("autor", cfg.meta_author),
+                ("tema", cfg.meta_subject),
+                ("palabras clave", cfg.meta_keywords),
+            )
+            if v
+        ]
         infos = analyze_document(src)
         total = src.page_count
         selected = cfg.pages if cfg.pages is not None else set(range(1, total + 1))
@@ -956,6 +977,10 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
     report.duration_s = time.monotonic() - t0
     report.page_results = results
     report.font_notes = list(selector.notes)
+    if meta_applied:
+        report.meta_notes = ["aplicados: " + ", ".join(meta_applied)]
+    elif any(v for v in (cfg.meta_title, cfg.meta_author, cfg.meta_subject, cfg.meta_keywords) if v is not None):
+        report.meta_notes = ["aviso: se solicitaron metadatos pero no llegó ninguno al informe; revisar JobConfig"]
     confs = [r.mean_conf for r in results if r.words > 0]
     for r in results:
         if r.action == "rebuilt":

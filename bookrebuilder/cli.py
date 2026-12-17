@@ -92,6 +92,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-confidence", type=float, default=None, help="Confianza mínima por palabra OCR")
     p.add_argument("--page-min-confidence", type=float, default=None, help="Confianza media mínima por página")
     p.add_argument("--no-figures", action="store_true", help="No conservar ilustraciones detectadas")
+    p.add_argument("--title", default=None, help="Metadato: título del ejemplar (p. ej. 'La doctrina del shock')")
+    p.add_argument("--author", default=None, help="Metadato: autor(es) del ejemplar")
+    p.add_argument(
+        "--subject",
+        default=None,
+        help="Metadato: tema del ejemplar; convención para editorial y año, p. ej. 'Paidós, 2007'",
+    )
+    p.add_argument(
+        "--keywords",
+        default=None,
+        help="Metadato: palabras clave separadas por comas, p. ej. 'Naomi Klein, Paidós, 2007, economía'",
+    )
     p.add_argument(
         "--reuse-ocr-layer",
         choices=("auto", "always", "never"),
@@ -228,6 +240,10 @@ def _job_from_args(args: argparse.Namespace, input_path: Path, output_path: Path
         workers=args.workers,
         overwrite=args.overwrite,
         keep_temp=args.keep_temp,
+        meta_title=args.title,
+        meta_author=args.author,
+        meta_subject=args.subject,
+        meta_keywords=args.keywords,
     )
 
 
