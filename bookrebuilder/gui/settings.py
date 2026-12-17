@@ -83,6 +83,11 @@ class SettingsPanel(QWidget):
         self.placement = _combo(("line", "word", "block"), "line")
         self.pages = QLineEdit()
         self.pages.setPlaceholderText("todas (p. ej. 1-20,35)")
+        self.solo_capa_ocr = QCheckBox("Solo capa OCR (fondo blanco; portadas e ilustraciones como imagen)")
+        self.solo_capa_ocr.setToolTip(
+            "Conserva la capa OCR invisible existente y elimina la imagen de escaneo. "
+            "Mucho más ligero, pero se pierde la tipografía original del libro."
+        )
         self.keep_figures = QCheckBox("Conservar ilustraciones")
         self.keep_figures.setChecked(True)
         self.keep_dubious = QCheckBox("Conservar también regiones dudosas")
@@ -120,6 +125,7 @@ class SettingsPanel(QWidget):
         f.addRow("Calidad de imágenes", self.quality)
         f.addRow("Colocación", self.placement)
         f.addRow("Páginas", self.pages)
+        f.addRow(self.solo_capa_ocr)
         f.addRow(self.keep_figures)
         f.addRow(self.keep_dubious)
 
@@ -165,6 +171,7 @@ class SettingsPanel(QWidget):
             min_word_conf=None if min_conf < 0 else min_conf,
             page_min_conf=None if page_min < 0 else page_min,
             reuse_ocr_layer=self.reuse_layer.currentText(),
+            strip_ocr_layer=self.solo_capa_ocr.isChecked(),
             ocr_layer_min_quality=self.layer_quality.value(),
             workers=self.workers.value(),
             overwrite=True,

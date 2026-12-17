@@ -226,6 +226,15 @@ p3/p4/p5/p7 con 66-76 % de tokens por soldadura):
   θ≈0; cursiva real → θ≈0,2-0,3. Umbral `θ >= max(0,15, mediana_página + 0,10)` y se excluyen
   líneas en versales (>90 % mayúsculas). Verificado: vidal 0 cursivas (antes 4 falsas), naomi p7
   sigue detectando las reales (Commanding Heights...).
+- **Modo solo-capa-OCR** (`--solo-capa-ocr` en CLI; checkbox en la GUI, mismo motor vía `run_strip_job`):
+  conserva la capa OCR invisible existente y elimina la imagen de escaneo (fondo blanco). Por página:
+  sin imagen/texto digital/en blanco → copia; rotación ≠ 0 → imagen; portada/arte (`is_full_art_page`, con
+  capa vacía si la capa tiene < 10 palabras) → imagen; sin capa fiable (< 30 palabras o `layer_quality` <
+  `ocr_layer_min_quality`) → imagen (`imagen_sin_capa`, REVISAR); si no, página nueva con la capa reproducida
+  **palabra a palabra con espacio final real** (la extracción no suelda tokens) + recortes de ilustraciones
+  (`detect_figures`, PNG o JPEG q90 si `classify_figure` dice photo) en su posición original. La página nueva
+  se crea ex novo porque `insert_pdf` + `delete_image` no elimina la referencia en pymupdf 2.x. Verificado sobre
+  vidal-extracto-ocr.pdf: 1,97 MB → 0,33 MB (−83,4 %), 4/4 solo_capa, 1570 palabras, 0 imágenes full-page.
 - **Cursiva incrustada por palabra + calidad de capa OCR** (post-vidal-prueba4): `mark_italic`
   marca también palabras sueltas en líneas rectas con la misma proyección vertical (umbral
   `max(0,10, θ_línea+0,05)`, h≥8, len≥3) — arregla el D10 ("geographisch-statistische" ya sale en

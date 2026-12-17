@@ -116,6 +116,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Hilos de OCR en paralelo (defecto: 0 = número de núcleos, máx. 16)",
     )
     p.add_argument("--config", type=Path, default=None, help="Archivo de configuración TOML opcional")
+    p.add_argument(
+        "--solo-capa-ocr",
+        action="store_true",
+        help="Modo solo-capa-ocr: conserva la capa OCR invisible existente y elimina la imagen "
+        "de escaneo (fondo blanco); portadas, arte e ilustraciones se conservan como imagen. "
+        "Mucho más ligero que la reconstrucción, a costa de la tipografía original",
+    )
     p.add_argument("--batch", action="store_true", help="Tratar la entrada como carpeta de PDFs")
     p.add_argument("--overwrite", action="store_true", help="Sobrescribir la salida si existe")
     p.add_argument("--keep-temp", action="store_true", help="No usar temporales (depuración)")
@@ -224,6 +231,7 @@ def _job_from_args(args: argparse.Namespace, input_path: Path, output_path: Path
         preview=args.preview,
         preview_pages=args.preview_pages,
         reuse_ocr_layer=args.reuse_ocr_layer,
+        strip_ocr_layer=args.solo_capa_ocr,
         ocr_layer_min_quality=args.ocr_layer_min_quality,
         workers=args.workers,
         overwrite=args.overwrite,
@@ -267,7 +275,12 @@ def main(argv: list[str] | None = None) -> int:
             dst = out_root / rel.with_name(f"{pdf.stem}-reconstruido.pdf")
             cfg = _job_from_args(args, pdf, dst)
             try:
-                report = run_job(cfg)
+                if cfg.strip_ocr_layer:
+                    from .core.strip import run_strip_job
+
+                    report = run_strip_job(cfg)
+                else:
+                    report = run_job(cfg)
                 print(
                     f"  ✓ {rel} -> {dst.relative_to(out_root)}  ({report.reduction_pct:.1f}% reducción, "
                     f"{report.pages_rebuilt}/{report.pages_total} páginas reconstruidas)"
@@ -302,7 +315,12 @@ def main(argv: list[str] | None = None) -> int:
         def on_progress(phase, current, total, message):
             _progress_bar(phase, current, total, message, eta_est)
 
-        report = run_job(cfg, progress_cb=on_progress)
+        if cfg.strip_ocr_layer:
+            from .core.strip import run_strip_job
+
+            report = run_strip_job(cfg, progress_cb=on_progress)
+        else:
+            report = run_job(cfg, progress_cb=on_progress)
     except JobCancelled as exc:
         print(f"\n{exc}", file=sys.stderr)
         return 2

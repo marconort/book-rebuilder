@@ -112,6 +112,7 @@ class JobConfig:
     preview: bool = False
     preview_pages: int = 5
     reuse_ocr_layer: str = "auto"
+    strip_ocr_layer: bool = False  # modo solo-capa-ocr: fondo blanco + capa OCR existente
     ocr_layer_min_quality: float = 0.80
     extra_font_dirs: tuple[Path, ...] = ()
     overwrite: bool = False

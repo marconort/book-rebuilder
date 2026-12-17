@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 
 from ..core.config import JobConfig
 from ..core.pipeline import JobCancelled, run_job
+from ..core.strip import run_strip_job
 
 
 class JobWorker(QObject):
@@ -32,7 +33,10 @@ class JobWorker(QObject):
     @Slot()
     def run(self) -> None:
         try:
-            report = run_job(self.cfg, progress_cb=self.progress.emit, cancel_event=self._cancel)
+            if self.cfg.strip_ocr_layer:
+                report = run_strip_job(self.cfg, progress_cb=self.progress.emit, cancel_event=self._cancel)
+            else:
+                report = run_job(self.cfg, progress_cb=self.progress.emit, cancel_event=self._cancel)
         except JobCancelled:
             self.cancelled.emit()
             return
