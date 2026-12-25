@@ -69,3 +69,22 @@ Confirma el estado de `test_docmodel_e2e` (la regresión `Cabecera5` del informe
 ## Entregables
 
 Las 6 salidas regeneradas con los fixes (nómbralas `*-iter7.pdf`) + un commit por defect con su test + `DECISIONES.md` actualizado con qué se tocó y por qué en cada punto R1-R6.
+
+---
+
+## Informe de la evaluación externa — aplanado de fondo (R8), APLICADO YA (auditor externo)
+
+**Contexto:** la técnica de "fondo blanco mejor que fondo amarillo" (flat-field) del hilo de DataHoarder se audito contra el código: el programa YA aplanaba el fondo para el OCR (`image_clean.whiten_background`), pero por **sustracción + normalización**, que aplasta trazos finos en papel muy tintado.
+
+**Cambio aplicado** (commit aparte, suite en verde): `whiten_background` ahora usa **división por fondo estimado con mediana grande** (kernel ≥ página/40), que conserva la intensidad relativa de los trazos. Matices respetados: solo afecta a la imagen que va al OCR y a sus métricas de texto; la imagen nativa de portadas/recortes (D15) no se toca; el motor ocrmypdf recibe la página natural (ocrmypdf tiene su propio preprocesado `--remove-background`).
+
+**Evidencia A/B medida (mismo motor en ambos casos):**
+
+| Métrica | Antes (sustracción) | Después (división) |
+|---|---|---|
+| Klein ToC p3 (rapidocr, líneas) | 40 palabras, conf 96,4 | 40, conf 97,8 |
+| Klein ToC p4 | 24 palabras | **26** (recupera 2 líneas) |
+| Naomi (papel limpio) | conf 96,1 | conf 97,2 (sin regresiones) |
+| Klein completo (salida) | 370 KB (92,6 %) | **198 KB (96,1 %)**; p3 del índice: 182 → 466 tokens (menos parcheo) |
+
+**Nota para Claude:** no re-tocar `whiten_background` salvo evidencia; la suite (fixtures de sépia, filetes, estilos, leaders, portada) es la red de seguridad y pasa completa. El R2 (recortes reescalados) seguirá siendo necesario, pero este cambio reduce la CAUSA de los recortes: menos palabras ilegibles.
