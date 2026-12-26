@@ -570,9 +570,22 @@ def insert_art_image(page: pymupdf.Page, img: PageImage, image_quality: int) -> 
 
 
 def insert_fallback_image(page: pymupdf.Page, img: PageImage, image_quality: int) -> None:
-    """Conserva la página completa como imagen (página problemática)."""
-    if img.raw_bytes is not None:
-        page.insert_image(page.rect, stream=img.raw_bytes)
+    """Conserva la página completa como imagen (página problemática).
+
+    Los bytes nativos JPEG se incrustan tal cual (fidelidad); los PNG o muy
+    grandes (más de 200 KB) se re-codifican a JPEG con la calidad de trabajo y
+    solo si quedan más pequeños (medido: la portada del Klein entraba como PNG
+    de 1 MB sin comprimir por la vía de confianza baja — R11b)."""
+    raw = img.raw_bytes
+    if raw is not None and (raw[:8] == b"\x89PNG\r\n\x1a\n" or len(raw) > 200_000):
+        arr = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        if arr is not None:
+            ok, buf = cv2.imencode(".jpg", arr, [cv2.IMWRITE_JPEG_QUALITY, int(image_quality)])
+            if ok and len(buf.tobytes()) < len(raw):
+                page.insert_image(page.rect, stream=buf.tobytes())
+                return
+    if raw is not None:
+        page.insert_image(page.rect, stream=raw)
         return
     color = img.color()
     ok, buf = cv2.imencode(".jpg", color, [cv2.IMWRITE_JPEG_QUALITY, int(image_quality)])

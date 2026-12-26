@@ -161,3 +161,19 @@ Estudio de PaddleOCR (github.com/PaddlePaddle/PaddleOCR, 95k estrellas) → nuev
 - **Verificación pendiente en la máquina del usuario (tesseract):** regenerar el Klein sin capa; listón R10d: <= 2 recortes por página de índice (antes 8-7-4) y el informe debe mostrar las entradas re-OCRadas.
 
 **Queda para Claude (sin cambios):** R1-R6, D16.3 (árbitro de capa por métrica de tinta, con el test de regresión del Vidal ya definido en la sección anterior).
+
+---
+
+## Informe R11 — árbitro léxico + recompresión de fallback, APLICADOS (auditor externo)
+
+A partir de los comentarios del usuario sobre `klein-r10d.pdf` (verificados contra el archivo):
+
+**R11b — portada de 1 MB (bug real del usuario):** la portada del Klein caía por la vía de confianza baja, no por el detector de arte, y `insert_fallback_image` incrustaba el PNG nativo tal cual (1.023.608 bytes medidos). Ahora TODO fallback re-codifica PNG/bytes >200 KB a JPEG de trabajo (solo si queda más pequeño; los JPEG nativos pequeños van tal cual, fidelidad). Medido: portada → 145 KB JPEG.
+
+**R11 — árbitro léxico** (`lexicon.py`, extra `pip install ".[lexicon]"`, pyspellchecker, Python puro ~1-2 MB, todo local): las palabras de baja confianza que EXISTEN en el diccionario (o dígitos/siglas) se aceptan como texto con conf >= 45. Medido en los ejemplos del usuario: "humana", "Estados", numerales 1-5 y números de página del índice caían al recorte siendo legibles; ahora entran como texto. `_recover_entry_number` acepta números recuperados con conf >= 45.
+
+**Decisión de diseño vinculante (conservador):** NUNCA se corrige inventando. "aparevest" no está en el diccionario y NO se sustituye por "apartheid": los nombres propios también están fuera del diccionario y son válidos; una palabra inexistente sigue su camino de siempre (texto marcado o recorte). Solo se acepta lo que existe. La corrección activa (e→c con modelo de lenguaje) queda registrada como posible R12 con evidencia adicional.
+
+- tests/test_lexicon.py (5): acepta reales/dígitos; nunca inventa ("aparevest" queda como está; "Flaherty" protegido); conf desastrosa no; PNG grande re-codificado; JPEG nativo intacto.
+- Suite 138 passed (4 conocidos). Klein e2e: portada 145 KB JPEG, índice sin parcheo, 198 KB (−96,1 %).
+- **Verificación en máquina del usuario (tesseract):** `pip install pyspellchecker` + regenerar Klein; listón: "humana"/"Estados"/numerales/números de índice como TEXTO, nota "árb. léxico: N palabra(s)..." en el informe, ≤2 recortes por página de índice, portada <200 KB.

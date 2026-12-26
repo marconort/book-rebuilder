@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 import pymupdf
 
+from . import lexicon
 from .config import JobConfig
 from .docmodel import build_document_model
 from .figures import detect_figures
@@ -527,6 +528,27 @@ def _refine_leader_entries(engine, gray, layout: PageLayout, cfg: JobConfig) -> 
     return fixed
 
 
+def _lexical_recover(layout: PageLayout, language: str) -> tuple[int, int]:
+    """R11: el diccionario arbitra las palabras de baja confianza.
+
+    Palabra que EXISTE (diccionario español, o dígito, o sigla con puntos) con
+    confianza >= 45 -> se acepta como texto (medido en el Klein: "humana",
+    "Estados", los numerales 1-5 y números de página caían al recorte siendo
+    palabras perfectamente legibles). Palabra que no existe -> NO se toca: el
+    camino conservador de siempre (nunca se inventa un candidato: los nombres
+    propios están fuera del diccionario y son válidos)."""
+    if not lexicon.available():
+        return 0, 0
+    accepted = 0
+    for block in layout.blocks:
+        for ln in block.lines:
+            for w in ln.words:
+                if w.low_conf and lexicon.recover_word(w.text, w.conf, language):
+                    w.low_conf = False
+                    accepted += 1
+    return accepted
+
+
 def _toc_dubious_words(layout: PageLayout, leaders) -> list:
     """Página de índice (>= 2 guías asociadas): las palabras de confianza baja de
     las entradas ('15100231' conf. 12 por la cursiva 'tsunami»') se conservan como
@@ -591,7 +613,11 @@ def _recover_entry_number(engine, gray: np.ndarray, line: Line, words: list, box
     if not new:
         return False
     text = "".join(w.text for w in new).strip()
-    if not _ENTRY_NUMBER_RE.match(text) or any(w.low_conf for w in new):
+    if not _ENTRY_NUMBER_RE.match(text):
+        return False
+    # R11: un número recuperado existe aunque el OCR dude un poco (>= 45):
+    # medido en el Klein, números de página del índice caían al recorte
+    if any(w.low_conf and w.conf < 45.0 for w in new):
         return False
     merged = RawWord(
         text=text,
@@ -834,6 +860,11 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                 )
                 fallback_regions: list = []
                 extra_notes: list[str] = []
+                lex_accepted = _lexical_recover(layout, cfg.language)
+                if lex_accepted:
+                    extra_notes.append(
+                        f"árb. léxico: {lex_accepted} palabra(s) de baja confianza aceptada(s) por existir en el diccionario"
+                    )
                 if img.leaders:
                     removed, missing = attach_leaders(layout, img.leaders)
                     gray_entries = cv2.cvtColor(img.color(), cv2.COLOR_BGR2GRAY)
