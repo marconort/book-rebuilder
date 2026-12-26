@@ -1,0 +1,25 @@
+Informe de reconstrucción
+  Origen:            /home/marcos/Descargas/provisional/book-rebuilder/vidal-extracto.pdf (0.43 MB)
+  Salida:            /home/marcos/Descargas/provisional/book-rebuilder/vidal-extracto-reconstruido2.pdf (0.29 MB)
+  Reducción:         32.5 %
+  Páginas totales:   4
+    reconstruidas:   4
+    copiadas:        0
+    imagen (fallback): 0
+    en blanco:       0
+    fallidas:        0 
+  Palabras OCR:      1569 (confianza media 100.0)
+  Ilustraciones:     7
+  Páginas a revisar: ninguna
+  Tiempo:            11.1 s
+  Tipografía:
+    - fuente de cuerpo: FreeSerif (elegida por métrica sobre 1083 palabras: puntuación 0.380 frente a 0.463 de Noto Serif)
+    - tamaño de cuerpo medido por métrica: 10.71 pt
+  Metadatos:
+    - aplicados: título, autor
+
+Notas por página:
+  p1 [rebuilt]: 1 palabra(s) que el OCR no pudo leer conservada(s) como imagen en su sitio | 1 región(es) conservada(s) como imagen por baja confianza o cabecera dudosa | capa OCR existente reutilizada (pdf-layer): reconstruida como texto vectorial sin re-OCR
+  p2 [rebuilt]: 2 palabra(s) que el OCR no pudo leer conservada(s) como imagen en su sitio | 2 región(es) conservada(s) como imagen por baja confianza o cabecera dudosa | capa OCR existente reutilizada (pdf-layer): reconstruida como texto vectorial sin re-OCR
+  p3 [rebuilt]: 2 palabra(s) que el OCR no pudo leer conservada(s) como imagen en su sitio | 2 región(es) conservada(s) como imagen por baja confianza o cabecera dudosa | capa OCR existente reutilizada (pdf-layer): reconstruida como texto vectorial sin re-OCR
+  p4 [rebuilt]: 2 palabra(s) que el OCR no pudo leer conservada(s) como imagen en su sitio | 2 región(es) conservada(s) como imagen por baja confianza o cabecera dudosa | capa OCR existente reutilizada (pdf-layer): reconstruida como texto vectorial sin re-OCR

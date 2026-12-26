@@ -1,0 +1,25 @@
+Informe de reconstrucción
+  Origen:            /home/marcos/Descargas/provisional/book-rebuilder/vidal-extracto.pdf (0.43 MB)
+  Salida:            /home/marcos/Descargas/provisional/book-rebuilder/vidal-extracto-reconstruido3.pdf (0.06 MB)
+  Reducción:         86.3 %
+  Páginas totales:   4
+    reconstruidas:   4
+    copiadas:        0
+    imagen (fallback): 0
+    en blanco:       0
+    fallidas:        0 
+  Palabras OCR:      1567 (confianza media 100.0)
+  Ilustraciones:     0
+  Páginas a revisar: ninguna
+  Tiempo:            20.1 s
+  Tipografía:
+    - fuente de cuerpo: Noto Serif (puntuación 0.154 sobre 1097 palabras; ninguna candidata la mejora un 15 %; mejores: Noto Serif 0.154, Caladea 0.179, FreeSerif 0.208)
+    - tamaño de cuerpo medido por métrica: 9.09 pt
+  Metadatos:
+    - aplicados: título, autor
+
+Notas por página:
+  p1 [rebuilt]: tenía capa OCR invisible (p. ej. ocrmypdf) pero se re-OCRó la imagen (capa insuficiente o de baja calidad): reconstruida como texto vectorial
+  p2 [rebuilt]: tenía capa OCR invisible (p. ej. ocrmypdf) pero se re-OCRó la imagen (capa insuficiente o de baja calidad): reconstruida como texto vectorial
+  p3 [rebuilt]: tenía capa OCR invisible (p. ej. ocrmypdf) pero se re-OCRó la imagen (capa insuficiente o de baja calidad): reconstruida como texto vectorial
+  p4 [rebuilt]: tenía capa OCR invisible (p. ej. ocrmypdf) pero se re-OCRó la imagen (capa insuficiente o de baja calidad): reconstruida como texto vectorial
