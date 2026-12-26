@@ -152,3 +152,13 @@ def test_rescue_lost_regions_recovers_dict_words_not_garbage(tmp_path):
         _Eng([("zzzqq", 60.0)]), np.full((100, 400), 250, np.uint8), lay2, [(300.0, 40.0, 360.0, 54.0)], cfg
     )
     assert rescued2 == 0 and len(remaining2) == 1
+
+
+def test_digit_numerals_accept_lower_conf_than_words():
+    """R11c: los numerales ('4.', '12') son patrones numéricos puros: el suelo
+    de confianza baja a 25 (medido: '4.'(24) se rechazaba con el texto CORRECTO);
+    los falsos no numéricos ('Z.', 'l.') siguen con el suelo general."""
+    assert lexicon.recover_word("4.", 30.0, "spa")
+    assert lexicon.recover_word("12", 26.0, "spa")
+    assert not lexicon.recover_word("Z.", 68.0, "spa")
+    assert not lexicon.recover_word("4.", 20.0, "spa")  # por debajo incluso del suelo de dígitos

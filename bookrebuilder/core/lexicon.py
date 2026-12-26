@@ -22,6 +22,9 @@ import importlib.util
 import re
 
 _MIN_ACCEPT_CONF = 45.0  # por debajo, ni el diccionario salva una palabra
+_MIN_ACCEPT_CONF_DIGIT = 25.0  # numerales: el texto es un patrón numérico puro, el riesgo de falsos es mínimo
+
+_DIGIT_LIKE = re.compile(r"[0-9]{1,3}\.?")
 
 _WORD_RE = re.compile(r"[a-záéíóúüñàèìòùâêîôûç]", re.IGNORECASE)
 _PUNCT = ".,;:«»\"'()[]¿?¡!·—–|-"
@@ -75,6 +78,8 @@ def recover_word(word: str, conf: float, language: str = "spa") -> bool:
     """
     if not available():
         return False
-    if conf < _MIN_ACCEPT_CONF:
+    t = word.strip().strip(_PUNCT)
+    floor = _MIN_ACCEPT_CONF_DIGIT if _DIGIT_LIKE.fullmatch(t) else _MIN_ACCEPT_CONF
+    if conf < floor:
         return False
     return is_word(word, language)
