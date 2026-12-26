@@ -177,3 +177,15 @@ A partir de los comentarios del usuario sobre `klein-r10d.pdf` (verificados cont
 - tests/test_lexicon.py (5): acepta reales/dígitos; nunca inventa ("aparevest" queda como está; "Flaherty" protegido); conf desastrosa no; PNG grande re-codificado; JPEG nativo intacto.
 - Suite 138 passed (4 conocidos). Klein e2e: portada 145 KB JPEG, índice sin parcheo, 198 KB (−96,1 %).
 - **Verificación en máquina del usuario (tesseract):** `pip install pyspellchecker` + regenerar Klein; listón: "humana"/"Estados"/numerales/números de índice como TEXTO, nota "árb. léxico: N palabra(s)..." en el informe, ≤2 recortes por página de índice, portada <200 KB.
+
+---
+
+## Informe R11c — rescate de tinta no reclamada, APLICADO (auditor externo)
+
+Corrección de diagnóstico tras la verificación del usuario: `pyspellchecker` SÍ estaba instalado (venv 0.9.1) — el árbitro de palabras corría pero no encontraba nada que salvar. Causa real medida: **"humana", los numerales "1."-"5." y los números de página del índice no eran palabras de baja confianza — eran TINTA SIN PALABRA** (huecos "no reclamados": Tesseract ni siquiera devolvía una palabra ahí). El árbitro R11 solo puede aceptar palabras que existen.
+
+**R11c (`pipeline._rescue_lost_regions`):** cada hueco no reclamado (las "palabra(s) que el OCR no pudo leer") se re-OCRa a 4x (psm 7, conf >= 45); si TODAS las palabras resultantes pasan el diccionario (o conf >= 85) se añaden a su línea como texto y el hueco desaparece; si no, el recorte de siempre (no se inventa). Nota: "árb. léxico: N palabra(s) no reclamada(s) recuperada(s) con re-OCR a 4x + diccionario".
+
+- test en tests/test_lexicon.py (motor simulado): "humana" rescatada a su línea; "zzzqq" conserva el recorte.
+- Suite 139 passed (4 conocidos). Klein e2e sin regresión (198 KB).
+- **Verificación en máquina del usuario:** regenerar Klein; listón: "humana" y los numerales como TEXTO, nota de rescate en el informe, recortes de índice sustancialmente por debajo de los 7 actuales (solo deben quedar los huecos con basura real que el diccionario rechaza — p. ej. lecturas tipo "aparevest").

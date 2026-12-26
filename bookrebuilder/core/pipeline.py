@@ -549,6 +549,48 @@ def _lexical_recover(layout: PageLayout, language: str) -> tuple[int, int]:
     return accepted
 
 
+def _rescue_lost_regions(engine, gray, layout: PageLayout, boxes, cfg: JobConfig):
+    """R11c: rescate de tinta no reclamada por el OCR (las "palabra(s) que el
+    OCR no pudo leer") con re-OCR del hueco a 4x + árbitro léxico.
+
+    Medido en el Klein 86 dpi: "humana", los numerales "1."-"5." de las
+    entradas y números de página del índice eran TINTA SIN PALABRA (Tesseract
+    ni siquiera las devolvía: el árbitro de palabras no podía salvarlas) y
+    caían a recorte de imagen. Ahora cada hueco se re-OCRa; si TODAS las
+    palabras resultantes existen en el diccionario (o son dígitos, conf >= 45)
+    se añaden a su línea como texto; si no, el hueco conserva el recorte de
+    siempre (criterio conservador: no se inventa)."""
+    if not lexicon.available() or not boxes:
+        return boxes, 0
+    rescued = 0
+    remaining = []
+    lines = [ln for b in layout.blocks for ln in b.lines if ln.words]
+    for box in boxes:
+        cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
+        line = next(
+            (ln for ln in lines if ln.bbox[1] - 4 <= cy <= ln.bbox[3] + 4 and ln.bbox[0] - 60 <= cx <= ln.bbox[2] + 60),
+            None,
+        )
+        if line is None:
+            remaining.append(box)
+            continue
+        words = _refine_region(engine, gray, box, cfg.language, scale=4, psm=7, min_conf=45)
+        if not words or not all(lexicon.recover_word(w.text, w.conf, cfg.language) or w.conf >= 85 for w in words):
+            remaining.append(box)
+            continue
+        for w in words:
+            w.low_conf = False
+        line.words = sorted([*line.words, *words], key=lambda w: w.x0)
+        line.bbox = (
+            min(line.bbox[0], min(w.x0 for w in words)),
+            min(line.bbox[1], min(w.y0 for w in words)),
+            max(line.bbox[2], max(w.x1 for w in words)),
+            max(line.bbox[3], max(w.y1 for w in words)),
+        )
+        rescued += len(words)
+    return remaining, rescued
+
+
 def _toc_dubious_words(layout: PageLayout, leaders) -> list:
     """Página de índice (>= 2 guías asociadas): las palabras de confianza baja de
     las entradas ('15100231' conf. 12 por la cursiva 'tsunami»') se conservan como
@@ -986,6 +1028,12 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                     exclude_boxes=[f.bbox for f in figures] + [r.bbox for r in layout.rules] + fallback_regions,
                 )
                 lost = clip_to_leaders(lost, img.leaders)
+                if lost:
+                    lost, rescued = _rescue_lost_regions(engine, gray_uc, layout, lost, cfg)
+                    if rescued:
+                        extra_notes.append(
+                            f"árb. léxico: {rescued} palabra(s) no reclamada(s) recuperada(s) con re-OCR a 4x + diccionario (antes: recorte de imagen)"
+                        )
                 if lost:
                     fallback_regions.extend(lost)
                     extra_notes.append(
