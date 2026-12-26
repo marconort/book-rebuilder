@@ -473,6 +473,60 @@ _DIGIT_WIDTH_TOL = 0.20  # cifras de imprenta: ancho tabular
 _ENTRY_NUMBER_RE = re.compile(r"^\d{1,3}\.?$")
 
 
+def _refine_leader_entries(engine, gray, layout: PageLayout, cfg: JobConfig) -> int:
+    """R10d: re-OCR de entradas de índice completas antes de recortes de imagen.
+
+    Medido en el Klein a 86 dpi con tesseract: las entradas con palabras de baja
+    confianza acababan como 8-7-4 recortes borrosos por página (el "desastre" del
+    índice: parcheo de 86 dpi contra texto vectorial). El recorte de la ENTRADA
+    completa reescalado 3x — el mismo patrón que las notas al pie
+    (``_refine_footnote_region``) — recupera el texto antes de recurrir al
+    parcheo. Si el re-OCR también falla, la palabra cae al recorte como antes.
+
+    Solo aplica a motores con cajas por palabra (>= 2 reconocimientos en la
+    entrada): los motores de caja por línea no lo necesitan (paddle leyó ese
+    mismo índice sin un solo recorte)."""
+    fixed = 0
+    for block in layout.blocks:
+        for ln in block.lines:
+            if ln.leader is None or not ln.words or not any(w.low_conf for w in ln.words):
+                continue
+            h, w = gray.shape[:2]
+            x0, y0, x1, y1 = ln.bbox
+            pad = max(2, int((y1 - y0) * 0.3))
+            px0, py0 = max(0, int(x0) - pad), max(0, int(y0) - pad)
+            px1, py1 = min(w, int(x1) + pad), min(h, int(y1) + pad)
+            if px1 - px0 < 4 or py1 - py0 < 4:
+                continue
+            crop = gray[py0:py1, px0:px1]
+            crop = cv2.resize(crop, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
+            try:
+                ocr2 = engine.run(crop, cfg.language, psm=7)
+            except TypeError:  # motores sin psm
+                ocr2 = engine.run(crop, cfg.language)
+            new = [w for w in ocr2.words if w.text.strip()]
+            if len(new) < 2 or ocr2.mean_conf < max(cfg.min_word_conf or 0.0, 70.0):
+                continue  # caja por línea o sigue dudoso: al recorte, como antes
+            mapped = []
+            for nw in new:
+                w2 = RawWord(
+                    text=nw.text,
+                    x0=int(px0 + nw.x0 / 3.0),
+                    y0=int(py0 + nw.y0 / 3.0),
+                    x1=int(px0 + nw.x1 / 3.0),
+                    y1=int(py0 + nw.y1 / 3.0),
+                    conf=nw.conf,
+                )
+                mid2 = (w2.x0 + w2.x1) / 2
+                orig = min(ln.words, key=lambda ow: abs(ow.cx - mid2))
+                if abs(orig.cx - mid2) < max(8.0, float(orig.x1 - orig.x0)):
+                    w2.bold, w2.italic = orig.bold, orig.italic
+                mapped.append(w2)
+            ln.words = mapped
+            fixed += 1
+    return fixed
+
+
 def _toc_dubious_words(layout: PageLayout, leaders) -> list:
     """Página de índice (>= 2 guías asociadas): las palabras de confianza baja de
     las entradas ('15100231' conf. 12 por la cursiva 'tsunami»') se conservan como
@@ -782,6 +836,13 @@ def run_job(cfg: JobConfig, progress_cb=None, cancel_event=None) -> Report:
                 extra_notes: list[str] = []
                 if img.leaders:
                     removed, missing = attach_leaders(layout, img.leaders)
+                    gray_entries = cv2.cvtColor(img.color(), cv2.COLOR_BGR2GRAY)
+                    erase_leaders(gray_entries, img.leaders)
+                    refined_entries = _refine_leader_entries(engine, gray_entries, layout, cfg)
+                    if refined_entries:
+                        extra_notes.append(
+                            f"índice: {refined_entries} entrada(s) re-OCRada(s) a 3x para recuperar texto de baja confianza (antes: recorte de imagen)"
+                        )
                     dubious = _toc_dubious_words(layout, img.leaders)
                     if dubious:
                         fallback_regions.extend(dubious)

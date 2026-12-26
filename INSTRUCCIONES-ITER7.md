@@ -149,3 +149,15 @@ Estudio de PaddleOCR (github.com/PaddlePaddle/PaddleOCR, 95k estrellas) → nuev
 **Causa raíz identificada:** la capa del Vidal tiene TEXTO correcto pero CAJAS desalineadas con la tinta real (por eso el pipeline acaba conservando 7 palabras como imagen y la métrica de fuente la puntúa mal: las cajas de capa no son cajas de tinta). La puerta actual solo mira el texto de la capa (tokens) y la da por buena.
 
 **Fix D16.3 con criterio explícito para `auto`:** cuando hay capa, medir con la métrica de tinta (fontmatch) las palabras de la capa en 1-2 páginas de muestra Y las de un re-OCR de muestra de las mismas páginas: gana la fuente con MEJOR puntuación de tinta (empate o peor → se elimina la capa y se re-OCRa). **Test de regresión directo: `auto` sobre el Vidal debe producir exactamente lo que produce `never` (0 recortes, ≤60 KB, ajuste ≤0,2).** La métrica de tinta ya existe y ya discrimina (0,380 vs 0,154 medidos): es el árbitro natural entre capa y re-OCR.
+
+---
+
+## Informe R10d — re-OCR de entradas de índice, APLICADO YA (auditor externo)
+
+`pipeline._refine_leader_entries`: antes de conservar palabras de baja confianza de una entrada como recortes de imagen (el "desastre" del índice: 8-7-4 parches borrosos de 86 dpi por página con tesseract), se re-OCRa la ENTRADA completa (recorte reescalado 3x con los puntos de guía ya borrados, psm 7 — el patrón de `_refine_footnote_region`). Solo se acepta si el re-OCR da >= 2 palabras (caja por palabra) y conf >= max(min_word_conf, 70); los motores de caja por línea (paddle/rapidocr) quedan excluidos por diseño (leían ese índice sin recortes). Si el re-OCR falla, la palabra cae al recorte como antes (criterio conservador intacto). Nota en el informe: "entrada(s) re-OCRada(s) a 3x".
+
+- tests/test_refine_leader.py (3, con motor simulado): refinado con mapeo exacto al marco de página; fallo del re-OCR -> al recorte; motor de línea -> saltado.
+- Suite 133 passed (4 fallos conocidos). Ruff/format limpios. E2e Klein sin regresión.
+- **Verificación pendiente en la máquina del usuario (tesseract):** regenerar el Klein sin capa; listón R10d: <= 2 recortes por página de índice (antes 8-7-4) y el informe debe mostrar las entradas re-OCRadas.
+
+**Queda para Claude (sin cambios):** R1-R6, D16.3 (árbitro de capa por métrica de tinta, con el test de regresión del Vidal ya definido en la sección anterior).
