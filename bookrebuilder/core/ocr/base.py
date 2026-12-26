@@ -38,4 +38,8 @@ def engine_available(name: str) -> bool:
         return shutil.which("ocrmypdf") is not None
     if name == "rapidocr":
         return importlib.util.find_spec("rapidocr_onnxruntime") is not None
+    if name == "paddle":
+        from .paddle_engine import PaddleOcrEngine
+
+        return PaddleOcrEngine.available()
     return False

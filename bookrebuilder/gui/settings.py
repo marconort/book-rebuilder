@@ -25,7 +25,7 @@ from ..core.ocr import engine_available
 AUTO_FONT = "(automática por métrica)"
 SAME_AS_BODY = "(como el cuerpo / automática)"
 
-_ENGINES = ("auto", "tesseract", "rapidocr", "ocrmypdf")
+_ENGINES = ("auto", "tesseract", "rapidocr", "paddle", "ocrmypdf")
 _FONT_AUTO_LABELS = {
     "document": "una familia para todo el libro",
     "page": "por página si difiere claramente",

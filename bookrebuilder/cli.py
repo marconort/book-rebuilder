@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--engine",
         default="auto",
-        choices=["auto", "tesseract", "rapidocr", "ocrmypdf"],
+        choices=["auto", "tesseract", "rapidocr", "paddle", "ocrmypdf"],
         help="Motor OCR (defecto: auto = tesseract si está instalado, si no rapidocr; "
         "ocrmypdf reutiliza el preprocesado de ocrmypdf y extrae su capa con coordenadas)",
     )

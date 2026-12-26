@@ -88,3 +88,31 @@ Las 6 salidas regeneradas con los fixes (nómbralas `*-iter7.pdf`) + un commit p
 | Klein completo (salida) | 370 KB (92,6 %) | **198 KB (96,1 %)**; p3 del índice: 182 → 466 tokens (menos parcheo) |
 
 **Nota para Claude:** no re-tocar `whiten_background` salvo evidencia; la suite (fixtures de sépia, filetes, estilos, leaders, portada) es la red de seguridad y pasa completa. El R2 (recortes reescalados) seguirá siendo necesario, pero este cambio reduce la CAUSA de los recortes: menos palabras ilegibles.
+
+---
+
+## Informe de la evaluación externa — motor PaddleOCR opcional (R9, "aplicación media"), APLICADO YA (auditor externo)
+
+Estudio de PaddleOCR (github.com/PaddlePaddle/PaddleOCR, 95k estrellas) → nuevo motor plugable `--engine paddle` (extra `pip install ".[paddle]"`). **Sin cambiar el `auto`**: Tesseract sigue siendo la recomendación principal y el defecto.
+
+**Hallazgos de integración medidos (todos resueltos en el código):**
+1. PP-OCRv6 (el modelo unificado de 50 lenguas latinas, español/francés incluidos) casca con mkldnn activado en ruedas actuales de paddlepaddle (bug PIR) → motor con `enable_mkldnn=False`.
+2. El detector pide ~9 GB de RAM sin límite de lado → `text_det_limit_side_len=960` fijo.
+3. El pipeline pasa GRIS (2 canales) y PaddleOCR necesita 3 → conversión GRAY2BGR en `run`.
+4. Algunas ruedas crean el modelo v6 pero predicen vacío → `_build` con SMOKE TEST real (v6 → v5 → error), que además documentó qué versión corre.
+5. `paddleocr` arrastra `opencv-python` (no headless) → en docs de instalación del extra, instalar `opencv-python-headless`.
+
+**A/B medido end-to-end sobre `klein-con_portada.pdf` (86 dpi, el caso más difícil de la serie), mismo pipeline:**
+
+| Métrica | RapidOCR (post-R8) | **Paddle PP-OCRv6** |
+|---|---|---|
+| Confianza media | 97,3 | **99,4** |
+| Páginas a revisar | [3, 4] | **ninguna** (primera vez en este libro con motor propio) |
+| Header p3 | "del sboct" (requiere reparación por plantilla) | **"12 La doctrina del shock" limpio de origen** |
+| Acentos | variables | **correctos** ("IRAK, SE CIERRA EL CÍRCULO: SHOCK DEFINITIV") |
+| Peso de salida | 198 KB | 196 KB (igual; D14+R8 hacen su parte igual de bien) |
+| Guías de puntos del índice | dibujadas por D14 | dibujadas por D14 (los tokens de puntos en la extracción son los REALES, no basura) |
+
+**Recomendación registrada:** `paddle` queda como motor experimental para libros difíciles sin capa OCR (`--engine paddle`); más lento en CPU (~29 s/página en el sandbox) pero con la mejor lectura propia medida en el proyecto. `auto` sigue siendo tesseract→rapidocr. Cuando paddlepaddle estabilice v6 con mkldnn, re-medir velocidad.
+
+**Nota para Claude:** no cambiar el defecto `auto` ni re-tocar `paddle_engine` sin evidencia; el smoke test de `_build` es la protección contra ruedas rotas.
