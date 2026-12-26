@@ -1,0 +1,24 @@
+Informe de reconstrucción
+  Origen:            /home/marcos/Descargas/provisional/book-rebuilder/klein-con_portada.pdf (5.01 MB)
+  Salida:            /home/marcos/Descargas/provisional/book-rebuilder/klein-con_portada-reconstruido.pdf (0.57 MB)
+  Reducción:         88.7 %
+  Páginas totales:   8
+    reconstruidas:   7
+    copiadas:        0
+    imagen (fallback): 1
+    en blanco:       0
+    fallidas:        0 
+  Palabras OCR:      2082 (confianza media 84.6)
+  Ilustraciones:     16
+  Páginas a revisar: ninguna
+  Tiempo:            42.3 s
+  Tipografía:
+    - fuente de cuerpo: Liberation Serif (elegida por métrica sobre 1282 palabras: puntuación 0.126 frente a 0.213 de Noto Serif)
+    - tamaño de cuerpo medido por métrica: 22.29 pt
+
+Notas por página:
+  p1 [image_fallback]: portada o página plena de arte: conservada como imagen (sin reconstrucción tipográfica)
+  p2 [rebuilt]: 2 región(es) conservada(s) como imagen por baja confianza o cabecera dudosa
+  p3 [rebuilt]: confianza media baja (74.0) | 10 región(es) conservada(s) como imagen por baja confianza o cabecera dudosa
+  p4 [rebuilt]: 4 región(es) conservada(s) como imagen por baja confianza o cabecera dudosa
+  p7 [rebuilt]: cabecera limpiada de basura OCR: 'Agradecimientos 1'
