@@ -566,11 +566,7 @@ def _rescue_lost_regions(engine, gray, layout: PageLayout, boxes, cfg: JobConfig
     remaining = []
     lines = [ln for b in layout.blocks for ln in b.lines if ln.words]
     for box in boxes:
-        cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
-        line = next(
-            (ln for ln in lines if ln.bbox[1] - 4 <= cy <= ln.bbox[3] + 4 and ln.bbox[0] - 60 <= cx <= ln.bbox[2] + 60),
-            None,
-        )
+        line = _nearest_line_for_box(lines, box)
         if line is None:
             remaining.append(box)
             continue
@@ -589,6 +585,31 @@ def _rescue_lost_regions(engine, gray, layout: PageLayout, boxes, cfg: JobConfig
         )
         rescued += len(words)
     return remaining, rescued
+
+
+def _nearest_line_for_box(lines, box):
+    """Línea de la misma FILA que una caja de tinta no reclamada (R11c).
+
+    Emparejamiento por fila con holgura vertical (±0,75 alturas de línea, no
+    ±4 px: los huecos miden como una palabra GRANDE y su centro no cae dentro
+    de la caja de la línea) y SIN restricción horizontal dura: los numerales
+    "1."-"5." de las entradas están a la izquierda de donde empieza la caja
+    de su línea (por eso el OCR no los leyó); la distancia horizontal solo
+    desempata entre líneas de la misma fila."""
+    cy = (box[1] + box[3]) / 2.0
+    cx = (box[0] + box[2]) / 2.0
+    best = None
+    best_key = None
+    for ln in lines:
+        h = max(8.0, ln.bbox[3] - ln.bbox[1])
+        vy = max(ln.bbox[1] - cy, cy - ln.bbox[3], 0.0)
+        if vy > 0.75 * h:
+            continue
+        hx = max(ln.bbox[0] - cx, cx - ln.bbox[2], 0.0)
+        key = (vy, hx)
+        if best_key is None or key < best_key:
+            best, best_key = ln, key
+    return best
 
 
 def _toc_dubious_words(layout: PageLayout, leaders) -> list:

@@ -62,14 +62,9 @@ def main(path: str) -> None:
         lines = [ln for b in layout.blocks for ln in b.lines if ln.words]
         for box in lost:
             cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-            line = next(
-                (
-                    ln
-                    for ln in lines
-                    if ln.bbox[1] - 4 <= cy <= ln.bbox[3] + 4 and ln.bbox[0] - 60 <= cx <= ln.bbox[2] + 60
-                ),
-                None,
-            )
+            from bookrebuilder.core.pipeline import _nearest_line_for_box
+
+            line = _nearest_line_for_box(lines, box)
             if line is None:
                 print(
                     f"  hueco ({cx:.0f},{cy:.0f}) {box[2] - box[0]:.0f}x{box[3] - box[1]:.0f}px: SIN LÍNEA CERCANA -> recorte"
