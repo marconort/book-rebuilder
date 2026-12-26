@@ -1,0 +1,26 @@
+Informe de reconstrucción
+  Origen:            /home/marcos/Descargas/provisional/book-rebuilder/klein-con_portada.pdf (5.01 MB)
+  Salida:            /home/marcos/Descargas/provisional/book-rebuilder/klein-r10d.pdf (1.16 MB)
+  Reducción:         76.9 %
+  Páginas totales:   8
+    reconstruidas:   7
+    copiadas:        0
+    imagen (fallback): 1
+    en blanco:       0
+    fallidas:        0 
+  Palabras OCR:      2104 (confianza media 85.8)
+  Ilustraciones:     21
+  Páginas a revisar: [1, 3, 4, 7]
+  Tiempo:            26.9 s
+  Tipografía:
+    - fuente de cuerpo: Liberation Serif (elegida por métrica sobre 1293 palabras: puntuación 0.126 frente a 0.212 de Noto Serif)
+    - tamaño de cuerpo medido por métrica: 22.32 pt
+
+Notas por página:
+  p1 [image_fallback]: REVISAR: confianza media 43.8 < umbral 70.0; página conservada como imagen
+  p2 [rebuilt]: índice: 1 entrada(s) re-OCRada(s) a 3x para recuperar texto de baja confianza (antes: recorte de imagen) | índice: 2 palabra(s) de confianza baja conservada(s) como imagen (texto dudoso en una entrada) | índice: 6 guía(s) de puntos detectadas en la imagen, borradas antes del OCR y dibujadas como puntos reales | 5 palabra(s) que el OCR no pudo leer conservada(s) como imagen en su sitio | 7 región(es) conservada(s) como imagen por baja confianza o cabecera dudosa
+  p3 [rebuilt]: cabecera reparada con la plantilla de su sección: '12 La doctrina del sboct' -> '12 La doctrina del shock' | índice: 2 palabra(s) de confianza baja conservada(s) como imagen (texto dudoso en una entrada) | número de entrada de índice ilegible conservado como imagen en su sitio | número de entrada de índice ilegible conservado como imagen en su sitio | número de entrada de índice ilegible conservado como imagen en su sitio | REVISAR: número de una entrada de índice ilegible; zona conservada como imagen | índice: 9 guía(s) de puntos detectadas en la imagen, borradas antes del OCR y dibujadas como puntos reales | 1 palabra(s) que el OCR no pudo leer conservada(s) como imagen en su sitio | 7 región(es) conservada(s) como imagen por baja confianza o cabecera dudosa
+  p4 [rebuilt]: índice: 2 entrada(s) re-OCRada(s) a 3x para recuperar texto de baja confianza (antes: recorte de imagen) | REVISAR: número de una entrada de índice ilegible; zona conservada como imagen | índice: 7 guía(s) de puntos detectadas en la imagen, borradas antes del OCR y dibujadas como puntos reales | 1 región(es) conservada(s) como imagen por baja confianza o cabecera dudosa
+  p6 [rebuilt]: 2 palabra(s) que el OCR no pudo leer conservada(s) como imagen en su sitio | 2 región(es) conservada(s) como imagen por baja confianza o cabecera dudosa
+  p7 [rebuilt]: REVISAR: la limpieza de 'Agradecimientos 1/' podría perder dígitos; región conservada como imagen | 2 palabra(s) que el OCR no pudo leer conservada(s) como imagen en su sitio | 3 región(es) conservada(s) como imagen por baja confianza o cabecera dudosa
+  p8 [rebuilt]: 1 palabra(s) que el OCR no pudo leer conservada(s) como imagen en su sitio | 1 región(es) conservada(s) como imagen por baja confianza o cabecera dudosa
