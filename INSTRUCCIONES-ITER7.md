@@ -130,3 +130,22 @@ Estudio de PaddleOCR (github.com/PaddlePaddle/PaddleOCR, 95k estrellas) → nuev
 - Verificación visual de la página del índice con motor paddle: puntos regulares sobre la línea base, columna única, sin parches. Suite 130 passed.
 
 **El desastre que ve el usuario es OTRO y sigue abierto (R10d, prioridad para Claude):** con Tesseract, las páginas de índice acumulan 10-11 recortes de imagen por página (palabras de baja confianza conservadas como imagen) — a 86 dpi esos recortes se ven borrosos y pixelados junto al texto vectorial: ESO es el "desastre" que el usuario percibe (las páginas de cuerpo no tienen recortes y por eso están "muy bien"). Con el motor paddle no hay parcheo en ese libro. Fix R10d: en líneas de índice, re-OCR de la ENTRADA completa a resolución alta (el mecanismo de re-OCR de región ya existe: `_refine_footnote_region` es el patrón) antes de recurrir al recorte por palabra; listón: <= 2 recortes por página de índice.
+
+---
+
+## Evidencia del usuario (26 dic) — cierra el diagnóstico del índice y del `auto` con capa
+
+**Klein sin capa (tesseract, con R10 ya aplicado):** la columna de números del índice sale PERFECTA (dispersión 0,0 pt — R10c verificado en la máquina del usuario). El "desastre" que ve el usuario queda aislado con número: **19 recortes de imagen** (8+7+4 en las páginas de índice, 6 más en el cuerpo) sobre un escaneo de 86 dpi → borrosos frente al texto vectorial → 1,18 MB de salida (−76,5 % solo). Referencia: el mismo libro con `--engine paddle` sale con **0 recortes en el índice y 196 KB** (−96,1 %). R10d (re-OCR de entrada completa a alta resolución en líneas de índice) queda con listón medible: **<= 2 recortes por página de índice con tesseract**.
+
+**Vidal auto vs never (el hallazgo clave para D16):** el `auto` reusó la capa del Vidal y salió PEOR que `never` en todo, con el MISMO texto:
+
+| | auto (reusa capa) | never (elimina capa + re-OCR) |
+|---|---|---|
+| Recortes de imagen | 7 (1-2 por página) | **0** |
+| Peso | 290 KB (−32,5 %) | **58,9 KB (−86,3 %)** |
+| Ajuste de fuente por métrica | 0,380 (malo) | **0,154 (bueno)** |
+| Palabras | 1.569 | 1.567 (idéntico) |
+
+**Causa raíz identificada:** la capa del Vidal tiene TEXTO correcto pero CAJAS desalineadas con la tinta real (por eso el pipeline acaba conservando 7 palabras como imagen y la métrica de fuente la puntúa mal: las cajas de capa no son cajas de tinta). La puerta actual solo mira el texto de la capa (tokens) y la da por buena.
+
+**Fix D16.3 con criterio explícito para `auto`:** cuando hay capa, medir con la métrica de tinta (fontmatch) las palabras de la capa en 1-2 páginas de muestra Y las de un re-OCR de muestra de las mismas páginas: gana la fuente con MEJOR puntuación de tinta (empate o peor → se elimina la capa y se re-OCRa). **Test de regresión directo: `auto` sobre el Vidal debe producir exactamente lo que produce `never` (0 recortes, ≤60 KB, ajuste ≤0,2).** La métrica de tinta ya existe y ya discrimina (0,380 vs 0,154 medidos): es el árbitro natural entre capa y re-OCR.
