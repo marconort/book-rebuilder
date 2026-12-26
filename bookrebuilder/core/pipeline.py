@@ -369,6 +369,11 @@ def _document_body_size_pt(selector: FontSelector, font_samples: FontSamples) ->
 
 
 _PAGE_SIZE_TOLERANCE = 0.03
+# R10a: una página no puede medir fuera de esta banda respecto al cuerpo del
+# documento (el índice del Klein a 86 dpi medía 2.07x: entradas espaciadas
+# engañaban al medidor de tamaño y la página salía al doble).
+_PAGE_SIZE_CLAMP_LO = 0.6
+_PAGE_SIZE_CLAMP_HI = 1.6
 
 
 def _page_body_size_pt(metrics, words: list[WordSample], sy: float, doc_size_pt: float | None) -> float | None:
@@ -376,12 +381,21 @@ def _page_body_size_pt(metrics, words: list[WordSample], sy: float, doc_size_pt:
     del documento se usa el del documento (un único tamaño en todo el libro, sin
     ruido de página a página); si difiere más, la página es distinta (otra
     escala de escaneo, preliminares) y se usa su medida; sin palabras medibles,
-    el del documento (o None: se queda el heurístico)."""
+    el del documento (o None: se queda el heurístico).
+
+    R10a: una página NO puede medir más de 1,6× ni menos de 0,6× el cuerpo del
+    documento. Medido en el índice del Klein (86 dpi): las entradas, muy
+    espaciadas, engañan al medidor (22,7 pt frente a ~11 reales) y la página
+    sale al doble de tamaño, amontonada y chocando con la guía de puntos. Ante
+    una desviación absurda, hereda el cuerpo del documento.
+    """
     px = estimate_size_px(metrics, words)
     if px is None:
         return doc_size_pt
     page_pt = px * sy
     if doc_size_pt and abs(page_pt / doc_size_pt - 1.0) <= _PAGE_SIZE_TOLERANCE:
+        return doc_size_pt
+    if doc_size_pt and not _PAGE_SIZE_CLAMP_LO <= page_pt / doc_size_pt <= _PAGE_SIZE_CLAMP_HI:
         return doc_size_pt
     return page_pt
 

@@ -116,3 +116,17 @@ Estudio de PaddleOCR (github.com/PaddlePaddle/PaddleOCR, 95k estrellas) → nuev
 **Recomendación registrada:** `paddle` queda como motor experimental para libros difíciles sin capa OCR (`--engine paddle`); más lento en CPU (~29 s/página en el sandbox) pero con la mejor lectura propia medida en el proyecto. `auto` sigue siendo tesseract→rapidocr. Cuando paddlepaddle estabilice v6 con mkldnn, re-medir velocidad.
 
 **Nota para Claude:** no cambiar el defecto `auto` ni re-tocar `paddle_engine` sin evidencia; el smoke test de `_build` es la protección contra ruedas rotas.
+
+---
+
+## Informe R10 — índice "desastre": diagnóstico corregido con medición, fixes aplicados (auditor externo)
+
+**Corrección honesta de mi diagnóstico inicial:** el tamaño 22,7 pt de las entradas del índice NO era el problema: medido el cuerpo entero del Klein sale a 22-25 pt y es GEOMETRÍA FIEL (el escaneo montó páginas de 26,5 cm con tipografía proporcional). El índice (22,7) es consistente con el cuerpo (22,4). Mi hipótesis "el medidor se engaña con el interlineado del índice" era errónea; el clamp queda como guarda defensiva.
+
+**Los fixes aplicados y verificados:**
+- **R10b** (`rebuild._draw_dots`): el paso de la guía nunca baja del ancho del punto (los puntos no se solapan ni hacen mancha). 
+- **R10c** (`rebuild._leader_number_col_pt` + snap en `_place_leader_line`): columna derecha común (modal, clúster de 2 pt con >= 3 números; solo arrastra números a < 6 pt de la columna). **Medido: dispersión de bordes derechos 4,8 pt → 0,0 pt.**
+- **R10a** (`pipeline._page_body_size_pt`): guarda — una página no puede medir fuera de [0,6, 1,6]× el cuerpo del documento (defensivo; en el Klein no dispara porque el tamaño era fiel).
+- Verificación visual de la página del índice con motor paddle: puntos regulares sobre la línea base, columna única, sin parches. Suite 130 passed.
+
+**El desastre que ve el usuario es OTRO y sigue abierto (R10d, prioridad para Claude):** con Tesseract, las páginas de índice acumulan 10-11 recortes de imagen por página (palabras de baja confianza conservadas como imagen) — a 86 dpi esos recortes se ven borrosos y pixelados junto al texto vectorial: ESO es el "desastre" que el usuario percibe (las páginas de cuerpo no tienen recortes y por eso están "muy bien"). Con el motor paddle no hay parcheo en ese libro. Fix R10d: en líneas de índice, re-OCR de la ENTRADA completa a resolución alta (el mecanismo de re-OCR de región ya existe: `_refine_footnote_region` es el patrón) antes de recurrir al recorte por palabra; listón: <= 2 recortes por página de índice.

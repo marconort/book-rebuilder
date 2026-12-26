@@ -148,6 +148,7 @@ def _place_line(
     justify_right_px: float = 0.0,
     size_k: float = 1.0,
     holes: list | None = None,
+    leader_col_pt: float | None = None,
 ) -> None:
     """Dibuja una línea como texto vectorial en su posición original.
 
@@ -189,7 +190,7 @@ def _place_line(
             fs = _line_font_size(font0, line.text, (line.bbox[2] - line.bbox[0]) * img.sx, fs)
     holes = holes or []
     if line.leader is not None:
-        _place_leader_line(page, img, line, cache, fontset, fs, base_pt, holes)
+        _place_leader_line(page, img, line, cache, fontset, fs, base_pt, holes, leader_col_pt)
         return
     spans = _line_spans(words, holes)
     word_fit = None
@@ -261,7 +262,10 @@ def _draw_dots(page, img: PageImage, run, cache: FontCache, fontset: FontSet, fs
         fs = max(6.0, run.dot_h * 4.0 * img.sy)
     font, alias, fontfile = cache.entry(fontset.file_for(), False, False)
     dot_w = font.text_length(".", fontsize=fs)
-    pitch = run.pitch * img.sx
+    # R10b: el paso nunca puede ser menor que el ancho del punto: si el tamaño
+    # de la fuente crece (o el escaneo comprime el paso medido), los puntos
+    # se solapaban y la guía parecía una mancha irregular.
+    pitch = max(run.pitch * img.sx, dot_w * 1.1)
     xs = [img.x_pt(x) for x in dot_positions(run)]
     lo = left_pt + 0.6 * pitch if left_pt is not None else None
     hi = right_pt - 0.6 * pitch if right_pt is not None else None
@@ -280,8 +284,44 @@ def _draw_dots(page, img: PageImage, run, cache: FontCache, fontset: FontSet, fs
     return len(xs)
 
 
+def _leader_number_col_pt(layout, img: PageImage) -> float | None:
+    """R10c: borde derecho común (modal) de los números de las entradas de
+    índice de la página. En un libro, todos los números de página del índice
+    forman UNA columna a la derecha; los x1 medidos vibran ±2 pt por el ruido
+    del escaneo (Klein 86 dpi: 667,6-672,4). Solo si una mayoría clara de
+    números coincide (cúlster de 2 pt con >= 3 miembros) se devuelve la columna."""
+    xs = []
+    for block in layout.blocks:
+        for ln in block.lines:
+            if ln.leader is not None and ln.words and ln.words[-1].text.strip().isdigit():
+                xs.append(img.x_pt(ln.words[-1].x1))
+    if len(xs) < 3:
+        return None
+    xs.sort()
+    best_x = None
+    best_n = 0
+    i = 0
+    while i < len(xs):
+        j = i
+        while j < len(xs) and xs[j] - xs[i] <= 2.0:
+            j += 1
+        if j - i > best_n:
+            best_n = j - i
+            best_x = sum(xs[i:j]) / (j - i)
+        i = j
+    return best_x if best_n >= 3 else None
+
+
 def _place_leader_line(
-    page, img: PageImage, line: Line, cache: FontCache, fontset: FontSet, fs: float, base_pt, holes=()
+    page,
+    img: PageImage,
+    line: Line,
+    cache: FontCache,
+    fontset: FontSet,
+    fs: float,
+    base_pt,
+    holes=(),
+    leader_col_pt: float | None = None,
 ):
     """Entrada de índice (D14): título donde estaba, guía de puntos reales y
     número anclado a su borde derecho original (los números de un índice van
@@ -309,6 +349,14 @@ def _place_leader_line(
         text = " ".join(w.text for w in span_words)
         x = img.x_pt(span_words[-1].x1) - font.text_length(text, fontsize=fs)
         placed_post.append((x, text, alias, fontfile))
+    # R10c: el último span (el número) se ancla a la columna derecha común de la
+    # página si su borde medido está cerca de ella (nunca se arrastra un número
+    # que el escaneo dejó lejos de la columna).
+    if leader_col_pt is not None and placed_post and placed_post[-1][1].strip().isdigit():
+        x, text, alias, fontfile = placed_post[-1]
+        width = cache.entry(fontset.file_for(), False, False)[0].text_length(text, fontsize=fs)
+        if abs((x + width) - leader_col_pt) <= 6.0:
+            placed_post[-1] = (leader_col_pt - width, text, alias, fontfile)
     # una palabra conservada como imagen antes de la guía: los puntos empiezan
     # después del recorte, no encima ('«el segundo [tsunami»] . . .')
     for h in holes:
@@ -647,6 +695,7 @@ def rebuild_page(
     # las líneas que llegan ahí están justificadas en el original
     x1s = [ln.bbox[2] for b in layout.blocks for ln in b.lines if ln.kind in _BODY_KINDS and len(ln.words) >= 5]
     justify_right_px = float(np.percentile(x1s, 90)) if x1s else 0.0
+    leader_col_pt = _leader_number_col_pt(layout, img)
     n_lines = 0
     for block in layout.blocks:
         if _block_mostly_inside_figure(block, fig_rects):
@@ -668,6 +717,7 @@ def rebuild_page(
                             justify_right_px=justify_right_px,
                             size_k=size_k,
                             holes=_line_holes(line, fallback_regions),
+                            leader_col_pt=leader_col_pt,
                         )
             n_lines += len(block.lines)
         else:
@@ -687,6 +737,7 @@ def rebuild_page(
                         justify_right_px=justify_right_px,
                         size_k=size_k,
                         holes=_line_holes(line, fallback_regions),
+                        leader_col_pt=leader_col_pt,
                     )
                 n_lines += 1
     # guías que no se pudieron asociar a ninguna línea: se dibujan solas
